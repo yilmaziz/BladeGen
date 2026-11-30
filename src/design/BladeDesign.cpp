@@ -174,6 +174,29 @@ BladeDesign BladeDesign::naca65_defaults()
     return d;
 }
 
+Layer dunavant_naca65_12a10_layer()
+{
+    Layer l;
+    l.name = "Mid";
+    l.span = 0.5;
+    l.method = Method::Naca65Custom;
+    l.naca.cl0 = 1.2;
+    l.naca.t_max_over_c = 0.10;
+    l.naca.variant = Naca::Variant::EmeryBase;
+    l.fitted_to = l.naca;
+    l.fit_rms = 0.000317045;
+    auto& p = l.custom;
+    // fit_layer on the emery_base section (10 significant digits) ...
+    p.le = {0.01337318201, 1.278236942, -0.0005691068374, 26.89037105, 11.40009292, 24.17356494, 1.0};
+    p.ss = {0.09440852665, 0.530093883, 0.1764420393, 0.03812956324};
+    p.thickness = {0.1101629939, 0.4011045265, 0.03661794969, 0.003897554613, 0.675874757, 1.116709667, false};
+    p.ps = {0.02, 0.0529419751, {0.2, 0.45, 0.8}};
+    p.connector = Profile::ConnectorMode::Fair;
+    // ... and a round trailing edge in place of the fitted one
+    p.te = {0.0015, 1.0, 0.0, 25.0, 6.3063, 0.0, 1.0};
+    return l;
+}
+
 std::string to_string(Restagger::Axis a)
 {
     switch (a) {

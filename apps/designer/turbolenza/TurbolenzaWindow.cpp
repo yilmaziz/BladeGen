@@ -175,7 +175,7 @@ TurbolenzaWindow::TurbolenzaWindow(Session& s, QWidget* parent) : QMainWindow(pa
         pollRun();
         pollStudy();
     });
-    takeLayer(std::min(2, static_cast<int>(s_.design.layers.size()) - 1));
+    takeDunavantPreset();
     showPage(kBlade);
 }
 
@@ -288,6 +288,26 @@ void TurbolenzaWindow::takeLayer(int k)
     syncing_ = true;
     layer_combo_->setCurrentIndex(k);
     syncing_ = false;
+    layerTaken();
+    status_->setText(QString("blade: a copy of layer %1 of the design").arg(QString::fromStdString(layer_.name)));
+}
+
+void TurbolenzaWindow::takeDunavantPreset()
+{
+    layer_ = Design::dunavant_naca65_12a10_layer();
+    // the combo (and the design layer whose stream surface the 3-D options use) is the design's "Mid"
+    int k = layer_combo_->findText(QString::fromStdString(layer_.name));
+    if (k < 0) k = std::min(2, layer_combo_->count() - 1);
+    if (k >= 0) source_layer_ = k;
+    syncing_ = true;
+    layer_combo_->setCurrentIndex(k);
+    syncing_ = false;
+    layerTaken();
+    status_->setText("blade: the Dunavant (1955) NACA 65-(12A10)10 section (emery_base fit, TE radius 0.0015 c)");
+}
+
+void TurbolenzaWindow::layerTaken()
+{
     syncBlade();
     setCascadeDefaults(layer_.stagger_deg, layer_.solidity);
     section_.reset();
@@ -297,7 +317,6 @@ void TurbolenzaWindow::takeLayer(int k)
     cascade_.reset();
     mesh_case_.reset();
     refreshProfile();
-    status_->setText(QString("blade: a copy of layer %1 of the design").arg(QString::fromStdString(layer_.name)));
 }
 
 const T::BladeSection* TurbolenzaWindow::section()
@@ -1091,6 +1110,13 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     };
     show();
     QApplication::processEvents();
+    // 0. the window opens on the Dunavant NACA 65-(12A10)10 preset, the combo on "Mid"
+    {
+        const auto preset = Design::dunavant_naca65_12a10_layer();
+        if (layer_.name != preset.name || layer_.method != preset.method || !layer_.fitted_to
+            || Profile::to_vector(layer_.custom) != Profile::to_vector(preset.custom) || layer_combo_->currentText() != "Mid")
+            return fail("the window did not open on the Dunavant preset", 20);
+    }
     // 1. the Mid layer of the open design, copied
     takeLayer(2);
     if (layer_.name != s_.design.layers[2].name) return fail("the Mid layer was not taken", 21);

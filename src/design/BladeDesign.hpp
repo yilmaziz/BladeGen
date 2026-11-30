@@ -111,6 +111,14 @@ struct Layer
     [[nodiscard]] bool uses_custom() const { return method == Method::Custom || (method == Method::Naca65Custom && fitted_to); }
 };
 
+/// The Dunavant (1955) cascade section NACA 65-(12A10)10 as a NACA 65 + Custom layer: "Mid", span 0.5,
+/// the emery_base section (Cl0 1.2, t_max/c 0.10) with the custom parameters of fit_layer on it (fit RMS
+/// 0.000317045 c, Fair connectors), except the trailing edge, set to a round edge: radius 0.0015 c,
+/// stretch a/b 1, asymmetry 0, axis 25 deg, wedge SS 6.3063 deg / PS 0 deg, tension 1.  The fitted
+/// values are hard-coded to 10 significant digits (fit_layer takes seconds); stagger and solidity are
+/// the Layer defaults.  The TURBOlenza window's starting section.
+[[nodiscard]] Layer dunavant_naca65_12a10_layer();
+
 /// Re-stagger of the whole blade (see the file comment).
 struct Restagger
 {

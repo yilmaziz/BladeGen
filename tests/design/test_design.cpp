@@ -7,6 +7,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 using namespace BladeGen;
 using namespace BladeGen::Design;
@@ -222,6 +224,87 @@ TEST_CASE("NACA 65 + Custom layer: fitted custom parameters close to the section
     REQUIRE(r.ok());
     REQUIRE(r.layers[2].section->deviation_rms);
     CHECK(*r.layers[2].section->deviation_rms < 1.5e-3);
+}
+
+namespace {
+// The Dunavant preset's custom parameters as given (fit_layer on emery_base 1.2 / 0.10, 10 significant
+// digits, then the round TE): an independent copy of the values in dunavant_naca65_12a10_layer().
+const std::vector<std::pair<const char*, double>> kDunavant = {
+    {"le.radius", 0.01337318201},      {"le.stretch_ab", 1.278236942},     {"le.asym", -0.0005691068374},
+    {"le.beta_deg", 26.89037105},      {"le.d_beta_ss_deg", 11.40009292}, {"le.d_beta_ps_deg", 24.17356494},
+    {"le.tension", 1.0},               {"te.radius", 0.0015},              {"te.stretch_ab", 1.0},
+    {"te.asym", 0.0},                  {"te.beta_deg", 25.0},              {"te.d_beta_ss_deg", 6.3063},
+    {"te.d_beta_ps_deg", 0.0},         {"te.tension", 1.0},                {"ss.handle_le_frac", 0.09440852665},
+    {"ss.ctrl2_mprime", 0.530093883},  {"ss.ctrl2_theta", 0.1764420393},   {"ss.handle_te_frac", 0.03812956324},
+    {"thickness.t_max", 0.1101629939}, {"thickness.mprime_max", 0.4011045265}, {"thickness.t_le", 0.03661794969},
+    {"thickness.t_te", 0.003897554613}, {"thickness.shape_le", 0.675874757}, {"thickness.shape_te", 1.116709667},
+    {"ps.handle_le_frac", 0.02},       {"ps.handle_te_frac", 0.0529419751},
+};
+}  // namespace
+
+TEST_CASE("Dunavant NACA 65-(12A10)10 preset: the given values, a round TE of radius 0.0015 c", "[design][dunavant]")
+{
+    const auto l = dunavant_naca65_12a10_layer();
+    CHECK(l.name == "Mid");
+    CHECK(l.span == 0.5);
+    CHECK(l.method == Method::Naca65Custom);
+    CHECK(l.naca.cl0 == 1.2);
+    CHECK(l.naca.t_max_over_c == 0.10);
+    CHECK(l.naca.variant == Naca::Variant::EmeryBase);
+    REQUIRE(l.fitted_to);
+    CHECK(l.fitted_to->cl0 == l.naca.cl0);
+    CHECK(l.fitted_to->t_max_over_c == l.naca.t_max_over_c);
+    CHECK(l.fitted_to->variant == l.naca.variant);
+    CHECK(l.fit_rms == 0.000317045);
+    CHECK(l.uses_custom());
+    const Layer def{};  // stagger and solidity: the Layer defaults
+    CHECK(l.stagger_deg == def.stagger_deg);
+    CHECK(l.solidity == def.solidity);
+    CHECK(l.theta_le_deg == def.theta_le_deg);
+    CHECK(l.chord_scale == def.chord_scale);
+    CHECK(l.custom.connector == Profile::ConnectorMode::Fair);
+    CHECK_FALSE(l.custom.thickness.enforce_c1);
+    CHECK(l.custom.ps.mprime_ctrl == std::vector<double>{0.2, 0.45, 0.8});
+    // every scalar of the parameter table is one of the given values, exactly
+    REQUIRE(Profile::param_table().size() == kDunavant.size());
+    for (const auto& [name, v] : kDunavant) {
+        INFO(name);
+        CHECK(Profile::get_param(l.custom, name) == v);
+    }
+
+    // the section builds, with the custom edges (the round TE, not the emery_base sharp one)
+    Evaluator ev;
+    const auto sec = ev.section(l, MeshOptions{});
+    REQUIRE(sec);
+    CHECK(sec->te_radius == Approx(0.0015).margin(1e-6));
+    CHECK(sec->le_radius == Approx(0.0133732).margin(1e-6));
+    CHECK(sec->quality.ok());
+    REQUIRE(sec->deviation_rms);
+    const auto direct = build_section2d(l, ev.naca(l.naca).get(), MeshOptions{});
+    CHECK(direct.te_radius == sec->te_radius);
+    CHECK(direct.le_radius == sec->le_radius);
+}
+
+TEST_CASE("Dunavant preset: the hard-coded fit agrees with a fresh fit_layer (TE excepted)", "[design][dunavant][slow]")
+{
+    const auto preset = dunavant_naca65_12a10_layer();
+    Evaluator ev;
+    Layer fresh;
+    fresh.naca = preset.naca;
+    fresh.method = Method::Naca65Custom;
+    fit_layer(fresh, ev);
+    REQUIRE(fresh.fitted_to);
+    CHECK(fresh.fit_rms == Approx(preset.fit_rms).epsilon(1e-5));
+    CHECK(fresh.custom.connector == preset.custom.connector);
+    CHECK(fresh.custom.ps.mprime_ctrl == preset.custom.ps.mprime_ctrl);
+    int compared = 0;
+    for (const auto& info : Profile::param_table()) {
+        if (info.name.rfind("te.", 0) == 0) continue;
+        INFO(info.name);
+        CHECK(Profile::get_param(preset.custom, info.name) == Approx(Profile::get_param(fresh.custom, info.name)).margin(1e-6));
+        ++compared;
+    }
+    CHECK(compared == 19);
 }
 
 TEST_CASE("Rotor 67 layers: exact at the 14 fitted sections, blended between, invalid span rejected", "[design][rotor67]")

@@ -74,6 +74,9 @@ public:
 
     /// Copies layer k of the open design (and its stagger and 2-D solidity) into the window.
     void takeLayer(int k);
+    /// Starts from the Dunavant (1955) NACA 65-(12A10)10 section (Design::dunavant_naca65_12a10_layer),
+    /// the window's opening section; the layer combo shows "Mid".
+    void takeDunavantPreset();
     /// Builds the case of the current settings on a worker thread and shows its grid (or the
     /// message on the Mesh page).  wait: block (with the event loop running) until it is built and
     /// return whether it was; otherwise return whether the build started.
@@ -117,6 +120,7 @@ private:
     QWidget* postPage();
     QWidget* studyPage();
     void syncBlade();          ///< widgets <- layer_
+    void layerTaken();         ///< after layer_ was replaced: widgets, cascade defaults, caches reset
     void updateBladeEnabled();
     void bladeChanged();       ///< layer_ edited: the section, cascade and mesh are stale
     void refreshProfile();

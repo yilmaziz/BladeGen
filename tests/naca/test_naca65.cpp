@@ -269,8 +269,8 @@ TEST_CASE("herrig_round_te: the thickness form is RM L51J16 Table V, the tangent
         CHECK(std::hypot(xt - c, s.half_thickness(xt)) == Approx(r).epsilon(1e-12));
         for (double xi : {xt + 0.25 * (1 - xt), xt + 0.5 * (1 - xt), xt + 0.9 * (1 - xt)})
             CHECK(std::hypot(xi - c, s.half_thickness(xi)) == Approx(r).epsilon(1e-12));
-        // the surfaces are the NACA construction at the stations: x_u = x - h sin(theta), y_u = y_c + h cos(theta), A10
-        for (double x : {0.5, 0.9, 0.95}) {
+        // the surfaces are the NACA construction with the A10 up to the mean-line blend
+        for (double x : {0.5, 0.9, m.te_mean_blend_x}) {
             const double th = std::atan(a10(x, 1.2)[1]), h = s.half_thickness(x);
             const auto U = s.surface(x, 1.0);
             CHECK(U[0].x() == Approx(x - h * std::sin(th)).margin(1e-12));
@@ -281,25 +281,79 @@ TEST_CASE("herrig_round_te: the thickness form is RM L51J16 Table V, the tangent
     }
 }
 
-TEST_CASE("herrig_round_te: the TE circle as the tables state it, on the straight mean line, G1 arc", "[naca][herrig]")
+TEST_CASE("herrig_round_te 0.15 %: the blower-blade thickness of NACA Report 1368 Table I, closed by its own TE circle", "[naca][herrig]")
 {
-    for (double r : {0.01, 0.02}) {
+    // Report 1368 Table I, blower-blade column (+-y, percent of chord; the 0.0015 x addition already in it)
+    const double X[] = {0, 0.5, 0.75, 1.25, 2.5, 5, 7.5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100};
+    const double Y[] = {0, .752, .890, 1.124, 1.571, 2.222, 2.709, 3.111, 3.746, 4.218, 4.570, 4.824, 4.982,
+                        5.057, 5.029, 4.870, 4.570, 4.151, 3.627, 3.038, 2.451, 1.847, 1.251, 0.749, 0.354, 0.150};
+    const Naca65Section s(herrig(0.0015));
+    const auto& m = s.metadata();
+    for (int i = 1; i < 25; ++i) CHECK(s.half_thickness(X[i] / 100.0) == Approx(Y[i] / 100.0).margin(1e-13));
+    // no second 0.0015 x: the half thickness at x = 1 is the table's 0.15 %, which is the TE radius (not 0.30 %)
+    CHECK(s.half_thickness(1.0) == Approx(0.0015).margin(1e-13));
+    CHECK(s.half_thickness(0.5) == Approx(0.04870).margin(1e-13));
+    // the circle closes the blunt end: tangent to the end tangent at xi_t > 1, centre just ahead of x = 1
+    CHECK(m.te_line_xi == 1.0);
+    CHECK(m.te_circle_xi > 1.0);
+    CHECK(m.te_circle_xi < 1.0001);
+    CHECK(m.te_point_x > 1.0014);
+    CHECK(m.te_point_x < 1.0016);
+    // TN 3937 Table II's TE end points (100.068, .134) / (99.932, -.134) on the profile (nominal frame)
+    const Vec2 C = m.te_center * m.te_point_x;
+    const double r = m.te_radius * m.te_point_x;
+    CHECK(r == Approx(0.0015).epsilon(1e-13));
+    for (const Vec2& q : {Vec2(1.00068, 0.00134), Vec2(0.99932, -0.00134)}) CHECK(std::abs((q - C).norm() - r) < 6e-6);
+    // the samples: the TE point (1, 0) in BladeGen's frame is the arc's crossing of the chord line
+    const auto c = s.sample_side(Profile::Side::Suction, 60, 200);
+    CHECK(c.xy.back() == Vec2(1.0, 0.0));
+    CHECK(check_quality(s).ok());
+}
+
+TEST_CASE("herrig_round_te: the TE circle on the straight mean line, the concave fair blend, a G1 arc", "[naca][herrig]")
+{
+    for (double r : {0.0015, 0.01, 0.02}) {
         const Naca65Section s(herrig(r));
         const auto& m = s.metadata();
-        CHECK(m.te_point_x == 1.0);
-        CHECK(m.te_radius == r);
-        // centre on the line of slope -0.505 through (1, 0), at distance r: the circle passes through (1, 0)
-        const Vec2 d = Vec2(1.0, -0.505).normalized(), C = Vec2(1.0, 0.0) - r * d;
-        CHECK((m.te_center - C).norm() < 1e-15);
-        const double xb = m.te_circle_x;
+        const double X = m.te_point_x;
+        CHECK(m.te_radius * X == Approx(r).epsilon(1e-13));
+        // centre on the line of slope -0.505 through (1, 0): Table V radii at distance r (through (1, 0))
+        const Vec2 d = Vec2(1.0, -0.505).normalized(), C = m.te_center * X;
+        CHECK(std::abs(BladeGen::Math::cross2(C - Vec2(1.0, 0.0), d)) < 1e-15);
+        if (r > 0.002) {
+            CHECK(X == 1.0);
+            CHECK((C - (Vec2(1.0, 0.0) - r * d)).norm() < 1e-15);
+        }
+        const double xb = m.te_circle_x, xm = m.te_mean_blend_x;
         CHECK(xb > 0.95);
-        CHECK(xb < 1.0 - 0.5 * r);
-        // the mean line: straight from x_b on, the blend C3 at 0.95 (so the surfaces are G2 there)
+        CHECK(xm <= 0.95);
+        CHECK(xm >= 0.90);
+        // the mean line: the A10 to xm, straight from x_b on, the blend concave (y'' <= 0) and C3 at xm
         for (double x : {xb, 0.5 * (xb + 1.0)}) CHECK(s.camber_point(x).y() == Approx(-0.505 * (x - 1.0)).margin(1e-15));
+        for (int i = 1; i < 200; ++i) {
+            const double x = xm + (xb - xm) * i / 200.0, h = 1e-5;
+            const double y2 = (s.camber_point(x + h).y() - 2 * s.camber_point(x).y() + s.camber_point(x - h).y()) / (h * h);
+            CHECK(y2 < 1e-3);
+        }
         for (double side : {1.0, -1.0}) {
-            const auto L = s.surface(0.95 - 1e-9, side), R = s.surface(0.95 + 1e-9, side);
+            const auto L = s.surface(xm - 1e-9, side), R = s.surface(xm + 1e-9, side);
             CHECK((L[1] - R[1]).norm() < 1e-6);
             CHECK((L[2] - R[2]).norm() < 1e-3);
+            // the blend's surfaces keep the table's curvature sign (SS convex, PS concave aft: both clockwise LE -> TE)
+            // up to the last floor point, 1/48 of the blend before the arc (Naca65Metadata::te_blend_convex)
+            int turned = 0;
+            for (int i = 0; i < 400; ++i) {
+                const auto P = s.surface(xm + (xb - xm) * (47.0 / 48.0) * (i + 0.5) / 400.0, side);
+                if (!(BladeGen::Math::cross2(P[1], P[2]) < 0.0)) ++turned;
+            }
+            if (m.te_blend_convex) CHECK(turned == 0);
+        }
+        // 1 % and 0.15 %: the blend from x = 0.95 keeps both surfaces' curvature sign; 2 %: not within the station rule
+        if (r < 0.015) {
+            CHECK(m.te_blend_convex);
+            CHECK(xm == 0.95);
+        } else {
+            CHECK_FALSE(m.te_blend_convex);
         }
         for (int k = 0; k < 2; ++k) {
             const double side = k == 0 ? 1.0 : -1.0;
@@ -309,16 +363,16 @@ TEST_CASE("herrig_round_te: the TE circle as the tables state it, on the straigh
             const Vec2 rv = P[0] - C;
             CHECK(rv.norm() == Approx(r).epsilon(1e-12));
             CHECK(std::abs(rv.dot(P[1].normalized())) < 1e-12 * r);
-            // the TE piece of the samples is the arc: |X - C| = r, curvature 1 / r, ending at (1, 0)
+            // the TE piece of the samples is the arc: |X - C| = r, curvature 1 / r, ending at the TE point
             const auto c = s.sample_side(k == 0 ? Profile::Side::Suction : Profile::Side::Pressure, 60, 200);
             REQUIRE(c.xy.back() == Vec2(1.0, 0.0));
             REQUIRE(c.xy.front() == Vec2(0.0, 0.0));
             std::size_t j = 0;
             while (c.piece[j] != static_cast<int>(Profile::Piece::TrailingEdge)) ++j;
-            CHECK((c.xy[j - 1] - P[0]).norm() < 1e-14);  // the body ends where the arc starts
+            CHECK((c.xy[j - 1] * X - P[0]).norm() < 1e-14);  // the body ends where the arc starts
             for (std::size_t i = j; i < c.xy.size(); ++i) {
-                CHECK((c.xy[i] - C).norm() == Approx(r).epsilon(1e-12));
-                CHECK(c.kappa[i] == Approx(1.0 / r).epsilon(1e-9));  // convex: > 0
+                CHECK((c.xy[i] * X - C).norm() == Approx(r).epsilon(1e-12));
+                CHECK(c.kappa[i] == Approx(X / r).epsilon(1e-9));  // convex: > 0
             }
         }
         const auto q = check_quality(s);
@@ -329,10 +383,11 @@ TEST_CASE("herrig_round_te: the TE circle as the tables state it, on the straigh
 
 TEST_CASE("herrig_round_te: refused outside the published construction", "[naca][herrig]")
 {
+    CHECK_NOTHROW(herrig(0.0015).validate());
     CHECK_NOTHROW(herrig(0.01).validate());
     CHECK_NOTHROW(herrig(0.02).validate());
     CHECK_THROWS_AS(herrig(0.015).validate(), std::invalid_argument);
-    CHECK_THROWS_AS(herrig(0.0015).validate(), std::invalid_argument);  // RM L51G31 Table I not entered yet
+    CHECK_THROWS_AS(herrig(0.003).validate(), std::invalid_argument);
     auto p = herrig(0.01);
     p.t_max_over_c = 0.08;
     CHECK_THROWS_AS(p.validate(), std::invalid_argument);

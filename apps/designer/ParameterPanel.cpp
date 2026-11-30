@@ -373,11 +373,11 @@ QWidget* ParameterPanel::layerPage()
     variant_ = new QComboBox(naca_box_);
     variant_->addItems({"kovach_sandercock", "emery_base", "herrig_round_te"});
     variant_->setToolTip("herrig_round_te: the compressor-blade section of NACA RM L51J16 with a circular TE of radius TE_r "
-                         "(Table V thickness; TE_r 0.01 or 0.02 c, t/c 0.10)");
+                         "(Report 1368 Table I / RM L51J16 Table V thickness; TE_r 0.0015, 0.01 or 0.02 c; t/c 0.10)");
     vr->addWidget(variant_, 1);
     nl->addLayout(vr);
     te_r_ = new Knob("TE_r (TE circle radius / c)", 0.0015, 0.02, 4, naca_box_,
-                     "herrig_round_te: radius of the circular TE, nominal chord fractions (RM L51J16: 0.01, 0.02)");
+                     "herrig_round_te: radius of the circular TE, nominal chord fractions (0.0015, 0.01, 0.02)");
     te_r_->setVisible(false);
     nl->addWidget(te_r_);
     connect(te_r_, &Knob::changed, this, [this](double x) { layer().naca.te_radius = x; changed(); });

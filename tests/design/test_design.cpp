@@ -187,6 +187,35 @@ TEST_CASE("Design JSON: round trip, v1.0.1 import, invalid input", "[design]")
     CHECK_THROWS(read_design("does/not/exist.json"));
 }
 
+TEST_CASE("Design JSON: the NACA 65 te_radius (herrig_round_te) round trips; files without it keep the default", "[design][herrig]")
+{
+    auto d = BladeDesign::naca65_defaults();
+    for (auto& l : d.layers) l.naca = {1.2, 0.10, Naca::Variant::HerrigRoundTe, 0.02};
+    d.layers[1].naca.te_radius = 0.01;
+    d.layers[0].fitted_to = Naca::Naca65Params{1.2, 0.10, Naca::Variant::HerrigRoundTe, 0.01};
+    const auto j = to_json(d);
+    CHECK(j["layers"][2]["naca"]["te_radius"] == 0.02);
+    CHECK(j["layers"][2]["naca"]["variant"] == "herrig_round_te");
+    const auto e = design_from_json(j);
+    CHECK(to_json(e) == j);
+    CHECK(e.layers[2].naca.variant == Naca::Variant::HerrigRoundTe);
+    CHECK(e.layers[2].naca.te_radius == 0.02);
+    CHECK(e.layers[1].naca.te_radius == 0.01);
+    REQUIRE(e.layers[0].fitted_to);
+    CHECK(e.layers[0].fitted_to->te_radius == 0.01);
+    // an older file: no te_radius -> the default, the other NACA values as written
+    auto old = j;
+    for (auto& l : old["layers"]) l["naca"].erase("te_radius");
+    old["layers"][2]["naca"]["variant"] = "kovach_sandercock";
+    const auto o = design_from_json(old);
+    CHECK(o.layers[2].naca.te_radius == Naca::Naca65Params{}.te_radius);
+    CHECK(o.layers[2].naca.variant == Naca::Variant::KovachSandercock);
+    CHECK(o.layers[2].naca.cl0 == 1.2);
+    Evaluator ev;
+    d.layers[0].fitted_to.reset();
+    CHECK(ev.evaluate(d).ok());
+}
+
 TEST_CASE("Evaluator: invalid designs are reported, the cache reuses unchanged layers", "[design]")
 {
     Evaluator ev;

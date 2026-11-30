@@ -208,6 +208,7 @@ private:
     // blade page
     QComboBox *layer_combo_ = nullptr, *method_ = nullptr, *variant_ = nullptr, *connector_ = nullptr;
     Knob *cl0_ = nullptr, *tc_ = nullptr;
+    Knob* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
     QGroupBox *naca_box_ = nullptr, *custom_box_ = nullptr;
     std::vector<std::pair<std::string, Knob*>> custom_;
     std::vector<Knob*> ps_ctrl_;

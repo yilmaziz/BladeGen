@@ -371,9 +371,16 @@ QWidget* ParameterPanel::layerPage()
     auto* vr = new QHBoxLayout;
     vr->addWidget(new QLabel("variant:", naca_box_));
     variant_ = new QComboBox(naca_box_);
-    variant_->addItems({"kovach_sandercock", "emery_base"});
+    variant_->addItems({"kovach_sandercock", "emery_base", "herrig_round_te"});
+    variant_->setToolTip("herrig_round_te: the compressor-blade section of NACA RM L51J16 with a circular TE of radius TE_r "
+                         "(Table V thickness; TE_r 0.01 or 0.02 c, t/c 0.10)");
     vr->addWidget(variant_, 1);
     nl->addLayout(vr);
+    te_r_ = new Knob("TE_r (TE circle radius / c)", 0.0015, 0.02, 4, naca_box_,
+                     "herrig_round_te: radius of the circular TE, nominal chord fractions (RM L51J16: 0.01, 0.02)");
+    te_r_->setVisible(false);
+    nl->addWidget(te_r_);
+    connect(te_r_, &Knob::changed, this, [this](double x) { layer().naca.te_radius = x; changed(); });
     fit_ = new QPushButton("Fit custom parameters to this NACA 65 section", naca_box_);
     fit_status_ = new QLabel(naca_box_);
     fit_status_->setWordWrap(true);
@@ -384,6 +391,7 @@ QWidget* ParameterPanel::layerPage()
     connect(variant_, &QComboBox::currentTextChanged, this, [this](const QString& t) {
         if (syncing_) return;
         layer().naca.variant = Naca::variant_from_string(t.toStdString());
+        te_r_->setVisible(layer().naca.variant == Naca::Variant::HerrigRoundTe);
         changed();
     });
     connect(fit_, &QPushButton::clicked, this, [this] { emit fitRequested(); });
@@ -557,6 +565,8 @@ void ParameterPanel::sync()
     cl0_->setValue(l.naca.cl0);
     tc_->setValue(l.naca.t_max_over_c);
     variant_->setCurrentText(QString::fromStdString(Naca::to_string(l.naca.variant)));
+    te_r_->setValue(l.naca.te_radius);
+    te_r_->setVisible(l.naca.variant == Naca::Variant::HerrigRoundTe);
     for (auto& [name, k] : custom_) k->setValue(Profile::get_param(l.custom, name));
     for (std::size_t i = 0; i < ps_ctrl_.size(); ++i) {
         ps_ctrl_[i]->setEnabled(i < l.custom.ps.mprime_ctrl.size());

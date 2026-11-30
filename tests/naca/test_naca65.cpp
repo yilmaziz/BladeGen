@@ -223,3 +223,137 @@ TEST_CASE("NACA 65 + Custom: custom parameters fitted to the NACA section", "[na
         REQUIRE(q.ok());
     }
 }
+
+// ── herrig_round_te (RM L51J16) ─────────────────────────────────────────────
+
+namespace {
+Naca65Params herrig(double r)
+{
+    Naca65Params p;
+    p.cl0 = 1.2;
+    p.t_max_over_c = 0.10;
+    p.variant = Variant::HerrigRoundTe;
+    p.te_radius = r;
+    return p;
+}
+}  // namespace
+
+TEST_CASE("herrig_round_te: the thickness is RM L51J16 Table V at the chord stations", "[naca][herrig]")
+{
+    // Table V (p. 17), +-y in percent of chord, the 1- and 2-percent T.E.R. columns, x = 0 .. 95 %
+    const double X[] = {0, 0.5, 0.75, 1.25, 2.5, 5, 7.5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95};
+    const double T1[] = {0, .752, .890, 1.124, 1.571, 2.222, 2.709, 3.111, 3.746, 4.218, 4.570, 4.824, 4.982,
+                         5.057, 5.029, 4.870, 4.570, 4.175, 3.768, 3.362, 2.955, 2.549, 2.142, 1.735, 1.329};
+    const double T2[] = {0, .752, .890, 1.124, 1.571, 2.222, 2.709, 3.111, 3.746, 4.218, 4.570, 4.824, 4.982,
+                         5.057, 5.029, 4.870, 4.574, 4.275, 3.976, 3.677, 3.378, 3.080, 2.781, 2.482, 2.183};
+    for (double r : {0.01, 0.02}) {
+        const Naca65Section s(herrig(r));
+        const double* T = r == 0.01 ? T1 : T2;
+        for (int i = 1; i < 25; ++i) {
+            CHECK(s.station(X[i] / 100.0) == X[i] / 100.0);  // chord stations, not camber arc length
+            CHECK(s.half_thickness(X[i] / 100.0) == Approx(T[i] / 100.0).margin(1e-13));
+        }
+        CHECK(std::abs(s.half_thickness(0.0)) < 1e-6);  // the law is evaluated at sigma >= 1e-12 (as the other variants)
+        // beyond the last station the column's straight line continues (C1 at 0.95)
+        const double h95 = s.half_thickness(0.95), hm = s.half_thickness(0.95 - 1e-7), slope = (h95 - hm) / 1e-7;
+        CHECK(s.half_thickness(0.97) == Approx(h95 + 0.02 * slope).margin(1e-8));
+        // the thickened part is Herrig's straight line: the 60 .. 95 % stations lie on one line to the table's rounding
+        const double sl = (T[24] - T[17]) / 35.0;
+        for (int i = 17; i < 25; ++i) CHECK(std::abs(T[i] - (T[17] + sl * (X[i] - 60.0))) < 2e-3);
+        // the surfaces are the NACA construction: x_u = x - h sin(theta), y_u = y_c + h cos(theta)
+        const double x = 0.95, th = std::atan(a10(x, 1.2)[1]);
+        const auto U = s.surface(x, 1.0);
+        CHECK(U[0].x() == Approx(x - T[24] / 100.0 * std::sin(th)).margin(1e-12));
+        CHECK(U[0].y() == Approx(a10(x, 1.2)[0] + T[24] / 100.0 * std::cos(th)).margin(1e-12));
+        CHECK(s.metadata().le_radius * s.metadata().te_point_x == Approx(0.00666).epsilon(1e-14));
+    }
+}
+
+TEST_CASE("herrig_round_te: a true circular TE arc tangent to both surfaces, the TE point (1, 0)", "[naca][herrig]")
+{
+    for (double r : {0.01, 0.02}) {
+        const Naca65Section s(herrig(r));
+        const auto& m = s.metadata();
+        const double X = m.te_point_x;
+        CHECK(X < 1.0);
+        CHECK(X > 1.0 - r);
+        CHECK(m.te_radius * X == Approx(r).epsilon(1e-14));
+        const Vec2 C = m.te_center * X;  // nominal frame
+        // the centre on the mean line (within the A10's curvature over the offset), the TE point on the chord line
+        CHECK(std::abs(C.y() - a10(C.x(), 1.2)[0]) < 1e-5);
+        CHECK(std::hypot(X - C.x(), C.y()) == Approx(r).epsilon(1e-13));
+        for (int k = 0; k < 2; ++k) {
+            const double side = k == 0 ? 1.0 : -1.0;
+            const auto P = s.surface(m.te_start_x[k], side);
+            // tangency: the radius vector is normal to the surface tangent, of length r (G1)
+            const Vec2 d = P[0] - C;
+            CHECK(d.norm() == Approx(r).epsilon(1e-11));
+            CHECK(std::abs(d.dot(P[1].normalized())) < 1e-10 * r);
+            // the TE piece of the samples is the arc: |X - C| = r, curvature 1 / r (BladeGen frame: x 1 / X)
+            const auto c = s.sample_side(k == 0 ? Profile::Side::Suction : Profile::Side::Pressure, 60, 200);
+            REQUIRE(c.xy.back() == Vec2(1.0, 0.0));
+            REQUIRE(c.xy.front() == Vec2(0.0, 0.0));
+            for (std::size_t i = 0; i < c.xy.size(); ++i) {
+                if (c.piece[i] != static_cast<int>(Profile::Piece::TrailingEdge)) continue;
+                CHECK((c.xy[i] * X - C).norm() == Approx(r).epsilon(1e-12));
+                CHECK(c.kappa[i] == Approx(X / r).epsilon(1e-9));  // convex: > 0
+            }
+            // the body ends exactly where the arc starts (position and tangent direction)
+            std::size_t j = 0;
+            while (c.piece[j] != static_cast<int>(Profile::Piece::TrailingEdge)) ++j;
+            CHECK((c.xy[j - 1] * X - P[0]).norm() < 1e-14);
+        }
+        const auto q = check_quality(s);
+        CHECK(q.ok());
+        CHECK(q.self_intersections == 0);
+    }
+}
+
+TEST_CASE("herrig_round_te: refused outside the published construction", "[naca][herrig]")
+{
+    CHECK_NOTHROW(herrig(0.01).validate());
+    CHECK_NOTHROW(herrig(0.02).validate());
+    CHECK_THROWS_AS(herrig(0.015).validate(), std::invalid_argument);
+    CHECK_THROWS_AS(herrig(0.0015).validate(), std::invalid_argument);  // RM L51G31 Table I not entered yet
+    auto p = herrig(0.01);
+    p.t_max_over_c = 0.08;
+    CHECK_THROWS_AS(p.validate(), std::invalid_argument);
+    CHECK(variant_from_string("herrig_round_te") == Variant::HerrigRoundTe);
+    CHECK(to_string(Variant::HerrigRoundTe) == "herrig_round_te");
+    // te_radius is ignored by the other variants
+    Naca65Params k;
+    k.te_radius = 0.123;
+    CHECK_NOTHROW(k.validate());
+}
+
+TEST_CASE("kovach_sandercock and emery_base: unchanged by the herrig variant (fingerprints)", "[naca][herrig]")
+{
+    // sample_loop(40, 160) of the sections before the herrig variant was added (BladeGen 3cc7315, MSVC):
+    // A = sum x_i (i + 1) + y_i (i + 7), K = sum kappa_i (i mod 13 + 1).  Identical to 17 digits there; a
+    // relative 1e-12 here, for other compilers' libm.
+    struct F { Variant v; double cl0, t, A, K, tmax, h97; };
+    const F f[] = {{Variant::KovachSandercock, 1.2, 0.10, 50770.470819762901, 128470.73161663044, 0.09996105019372159, 0.0099123644585679058},
+                   {Variant::KovachSandercock, 0.8, 0.08, 49539.716949777881, 158775.19192904056, 0.079968840154977266, 0.0094303393215607947},
+                   {Variant::EmeryBase, 1.2, 0.10, 50857.079992262326, 59165.098500709195, 0.09996105019372159, 0.0015497498523008477},
+                   {Variant::EmeryBase, 0.8, 0.08, 49643.587230329482, 89696.020116915272, 0.079968840154977266, 0.0012397998818406781}};
+    for (const auto& e : f) {
+        Naca65Params p;
+        p.cl0 = e.cl0;
+        p.t_max_over_c = e.t;
+        p.variant = e.v;
+        p.te_radius = 0.02;  // ignored
+        const Naca65Section s(p);
+        const auto c = s.sample_loop(40, 160);
+        REQUIRE(c.xy.size() == 475);
+        double A = 0, K = 0;
+        for (std::size_t i = 0; i < c.xy.size(); ++i) {
+            A += c.xy[i].x() * double(i + 1) + c.xy[i].y() * double(i + 7);
+            K += c.kappa[i] * double(i % 13 + 1);
+        }
+        CHECK(A == Approx(e.A).epsilon(1e-12));
+        CHECK(K == Approx(e.K).epsilon(1e-10));
+        CHECK(s.metadata().max_thickness == Approx(e.tmax).epsilon(1e-13));
+        CHECK(s.half_thickness(0.97) == Approx(e.h97).epsilon(1e-13));
+        CHECK(s.metadata().te_point_x == 1.0);
+    }
+}

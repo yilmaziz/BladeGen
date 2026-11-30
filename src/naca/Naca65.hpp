@@ -38,6 +38,40 @@
 ///    tangent and curvature 1/R_TE there;
 ///  * Emery TE: each surface ends with a C2 closing piece from x/c = 0.995 to (1, 0) along
 ///    TURBOlenza's closing direction: a sharp TE (wedge), C2 up to it.
+///
+/// The third variant, "herrig_round_te" (not in TURBOlenza): the NACA 65-series COMPRESSOR-BLADE
+/// section with a circular trailing edge of radius te_radius, as Herrig, Emery & Erwin, NACA RM
+/// L51J16 (1951) build it:
+///  * thickness: the compressor-blade basic thickness (the NACA 65(216)-010 form plus the linear
+///    addition y = 0.0015 x, RM L51J16 p. 5; Bogdonoff & Bogdonoff, NACA ACR L5F07a, Table IV title),
+///    NOT Aungier Table 4-1.  te_radius 0.01 / 0.02: RM L51J16 Table V (p. 17), the half ordinates
+///    of its 1- and 2-percent-chord T.E.R. columns at x = 0 .. 95 %, whose rearward part is the
+///    straight line tangent to the TE circle and to the basic profile forward (p. 5).
+///    te_radius 0.0015 (the blower blade's own blunt end, "the usual 0.15-percent radius", pp. 2,
+///    11) needs the original blower-blade ordinates (RM L51G31 Table I), which are NOT yet entered:
+///    that radius is refused until they are (see HERRIG_TABLE_I in Naca65.cpp);
+///  * the stations are the chord positions x (the NACA ordinate construction, x_u = x - y_t sin(theta),
+///    Abbott, von Doenhoff & Stivers, NACA Rep. 824), not the camber arc-length fraction of the other
+///    two variants; the half thickness between the stations: the quintic in z = sqrt(x) as above,
+///    through the column's stations 0 .. 0.95; beyond 0.95 the straight line of the column continues
+///    with the slope at 0.95 (C1 there; the column is the tangent line, so its curvature is ~0);
+///  * the A10 mean line (closed form, cl0), the surfaces normal to it;
+///  * the LE: the nose circle R_LE = 0.00666 (the L.E. radius of RM L51J16 Tables VI / VII and
+///    TN 3937 Table II), centred on the mean-line tangent at x/c = 0.005, and BladeGen's own
+///    monotone_curvature_fair, unchanged;
+///  * the TE: the circle of radius te_radius tangent to BOTH surfaces (its centre and the two
+///    tangency points solve S_s(x_s) - r N_s(x_s) = S_p(x_p) - r N_p(x_p), N the outward unit
+///    normals; Newton), the arc between the tangency points is the closure: a true circular arc,
+///    G1 at the tangency points (the curvature jumps from the surface's to 1 / te_radius);
+///  * the frame: the sections above are built in the NOMINAL frame of the source tables (x/c = 1 at
+///    the mean line's end, the LE point (0, 0)); the arc reaches its crossing with the nominal chord
+///    line y = 0 at x = te_point_x, which is BladeGen's TE point.  The samples (sample_side,
+///    sample_loop) and the metadata are divided by te_point_x, so the TE point is (1, 0) and the
+///    chord line is unchanged (a pure scale, no rotation): one BladeGen chord = te_point_x nominal
+///    chords (Naca65Metadata::te_point_x).  The laws (station, half_thickness, camber_point,
+///    surface) stay in the nominal frame;
+///  * only t_max_over_c = 0.10 (the tables' thickness) and te_radius 0.01 / 0.02 (0.0015 when
+///    Table I is entered) are accepted.
 #pragma once
 
 #include "math/BSpline.hpp"
@@ -52,7 +86,7 @@ namespace BladeGen::Naca {
 
 using Math::Vec2;
 
-enum class Variant { KovachSandercock, EmeryBase };
+enum class Variant { KovachSandercock, EmeryBase, HerrigRoundTe };
 
 [[nodiscard]] std::string to_string(Variant v);
 [[nodiscard]] Variant variant_from_string(const std::string& s);
@@ -62,6 +96,8 @@ struct Naca65Params
     double cl0 = 1.2;           ///< design lift coefficient of the A10 mean line (the "12" in 65-(12A10)10 / 10)
     double t_max_over_c = 0.10; ///< nominal thickness ratio (the last "10")
     Variant variant = Variant::KovachSandercock;
+    /// HerrigRoundTe only: the TE circle radius (nominal chord fractions); ignored by the other variants.
+    double te_radius = 0.01;
 
     void validate() const;
     [[nodiscard]] std::string designation() const;  ///< e.g. "NACA 65-(12A10)10"
@@ -108,12 +144,15 @@ struct Naca65Metadata
     Vec2 le_center{0.0, 0.0};
     double te_radius = 0.0;        ///< 0 for the sharp Emery TE
     Vec2 te_center{1.0, 0.0};
+    /// HerrigRoundTe: x of BladeGen's TE point in the nominal frame (one BladeGen chord = te_point_x
+    /// nominal chords); 1 for the other variants.  The other metadata are in BladeGen's frame.
+    double te_point_x = 1.0;
     double camber_angle = 0.0, chi_le = 0.0, chi_te = 0.0;
     double max_thickness = 0.0, max_thickness_station = 0.0;
     double le_fairness[2] = {0, 0};      ///< suction, pressure
     double le_anchor_x[2] = {0, 0};
     double le_anchor_angle_deg[2] = {0, 0};
-    double te_start_x[2] = {0, 0};       ///< where each surface hands over to the TE piece
+    double te_start_x[2] = {0, 0};       ///< where each surface hands over to the TE piece (HerrigRoundTe: the tangency points, nominal x)
     double te_circle_deviation = 0.0;    ///< Kovach: max | |X - centre| - R_TE | along the TE fair
     double camber_length = 0.0;
 };
@@ -160,6 +199,11 @@ private:
     double S_ = 0.0, end_piece_ = 0.0;
     // Kovach taper
     double sig_tan_ = 1.0, h_tan_ = 0.0, h_start_ = 0.0;
+    // HerrigRoundTe: the TE circle (nominal frame), the arc angles, the TE point's x
+    [[nodiscard]] bool herrig() const noexcept { return p_.variant == Variant::HerrigRoundTe; }
+    [[nodiscard]] std::array<double, 3> herrig_half3(double x) const;  ///< h, dh/dx, d2h/dx2
+    Vec2 te_c_{1.0, 0.0};
+    double te_r_ = 0.0, te_a_[2] = {0, 0}, te_a_end_ = 0.0, te_x_ = 1.0, h95_[2] = {0, 0};
     WhewellFair le_[2];
     double x_body_start_[2] = {0, 0}, x_body_end_[2] = {1, 1};
     Math::BSpline2 te_conn_;  // Kovach: SS end -> TE point -> PS end

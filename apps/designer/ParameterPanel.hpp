@@ -106,6 +106,7 @@ private:
     QComboBox* method_ = nullptr;
     Knob *stagger_ = nullptr, *theta_le_ = nullptr, *solidity_ = nullptr, *cl0_ = nullptr, *tc_ = nullptr, *chord_scale_ = nullptr;
     QComboBox* variant_ = nullptr;
+    Knob* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
     QPushButton* fit_ = nullptr;
     QLabel* fit_status_ = nullptr;
     QGroupBox *naca_box_ = nullptr, *custom_box_ = nullptr;

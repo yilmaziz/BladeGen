@@ -33,7 +33,8 @@ void require(bool ok, const std::string& msg)
 
 json naca_json(const Naca::Naca65Params& p)
 {
-    return {{"cl0", p.cl0}, {"t_max_over_c", p.t_max_over_c}, {"variant", Naca::to_string(p.variant)}};
+    // te_radius: read and written for every variant (used by herrig_round_te only); files without it keep the default
+    return {{"cl0", p.cl0}, {"t_max_over_c", p.t_max_over_c}, {"variant", Naca::to_string(p.variant)}, {"te_radius", p.te_radius}};
 }
 
 Naca::Naca65Params naca_from(const json& j)
@@ -42,6 +43,7 @@ Naca::Naca65Params naca_from(const json& j)
     p.cl0 = j.value("cl0", p.cl0);
     p.t_max_over_c = j.value("t_max_over_c", p.t_max_over_c);
     p.variant = Naca::variant_from_string(j.value("variant", Naca::to_string(p.variant)));
+    p.te_radius = j.value("te_radius", p.te_radius);
     return p;
 }
 

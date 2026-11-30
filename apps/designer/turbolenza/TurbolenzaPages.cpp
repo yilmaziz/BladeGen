@@ -139,9 +139,12 @@ QWidget* TurbolenzaWindow::bladePage()
     auto* vr = new QHBoxLayout;
     vr->addWidget(new QLabel("variant:", naca_box_));
     variant_ = new QComboBox(naca_box_);
-    variant_->addItems({"kovach_sandercock", "emery_base"});
+    variant_->addItems({"kovach_sandercock", "emery_base", "herrig_round_te"});
     vr->addWidget(variant_, 1);
     nl->addLayout(vr);
+    te_r_ = new Knob("TE_r (TE circle radius / c)", 0.0015, 0.02, 4, naca_box_);
+    te_r_->setVisible(false);
+    nl->addWidget(te_r_);
     fit_button_ = new QPushButton("Fit custom parameters to this NACA 65 section", naca_box_);
     nl->addWidget(fit_button_);
     v->addWidget(naca_box_);
@@ -156,6 +159,11 @@ QWidget* TurbolenzaWindow::bladePage()
     connect(variant_, &QComboBox::currentTextChanged, this, [this](const QString& t) {
         if (syncing_) return;
         layer_.naca.variant = Naca::variant_from_string(t.toStdString());
+        te_r_->setVisible(layer_.naca.variant == Naca::Variant::HerrigRoundTe);
+        bladeChanged();
+    });
+    connect(te_r_, &Knob::changed, this, [this](double x) {
+        layer_.naca.te_radius = x;
         bladeChanged();
     });
     connect(fit_button_, &QPushButton::clicked, this, [this] {
@@ -250,6 +258,8 @@ void TurbolenzaWindow::syncBlade()
     cl0_->setValue(layer_.naca.cl0);
     tc_->setValue(layer_.naca.t_max_over_c);
     variant_->setCurrentText(QString::fromStdString(Naca::to_string(layer_.naca.variant)));
+    te_r_->setValue(layer_.naca.te_radius);
+    te_r_->setVisible(layer_.naca.variant == Naca::Variant::HerrigRoundTe);
     for (auto& [name, k] : custom_) k->setValue(Profile::get_param(layer_.custom, name));
     for (std::size_t i = 0; i < ps_ctrl_.size(); ++i) {
         ps_ctrl_[i]->setEnabled(i < layer_.custom.ps.mprime_ctrl.size());

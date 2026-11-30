@@ -29,6 +29,7 @@ py::dict metadata_dict(const Naca65Metadata& m)
     d["te_start_x"] = py::make_tuple(m.te_start_x[0], m.te_start_x[1]);
     d["te_circle_deviation"] = m.te_circle_deviation;
     d["camber_length"] = m.camber_length;
+    d["te_point_x"] = m.te_point_x;
     return d;
 }
 
@@ -39,7 +40,7 @@ void bind_naca(py::module_& m)
     py::enum_<Variant>(m, "Naca65Variant")
         .value("KovachSandercock", Variant::KovachSandercock)
         .value("EmeryBase", Variant::EmeryBase);
-    m.def("naca65_variant", &variant_from_string, py::arg("name"), "'kovach_sandercock' or 'emery_base'");
+    m.def("naca65_variant", &variant_from_string, py::arg("name"), "'kovach_sandercock', 'emery_base' or 'herrig_round_te'");
 
     py::class_<Naca65Params>(m, "Naca65Params")
         .def(py::init<>())
@@ -47,6 +48,7 @@ void bind_naca(py::module_& m)
              py::arg("cl0") = 1.2, py::arg("t_max_over_c") = 0.10, py::arg("variant") = "kovach_sandercock")
         .def_readwrite("cl0", &Naca65Params::cl0)
         .def_readwrite("t_max_over_c", &Naca65Params::t_max_over_c)
+        .def_readwrite("te_radius", &Naca65Params::te_radius)
         .def_property("variant", [](const Naca65Params& p) { return to_string(p.variant); },
                       [](Naca65Params& p, const std::string& v) { p.variant = variant_from_string(v); })
         .def("validate", &Naca65Params::validate)

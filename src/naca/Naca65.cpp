@@ -55,6 +55,28 @@ constexpr std::array<double, 26> THICK_PCT = {0.0,   1.544, 1.864, 2.338, 3.480,
                                               8.286, 9.006, 9.520, 9.848, 9.992, 9.926, 9.624, 9.060, 8.292,
                                               7.364, 6.312, 5.168, 3.974, 2.770, 1.620, 0.612, 0.0};
 
+// NACA 65-010 compressor-blade basic thickness (the NACA 65(216)-010 form + y = 0.0015 x), half
+// ordinates +-y in percent of chord: Herrig, Emery & Erwin, NACA RM L51J16 (1951), Table V, p. 17,
+// read from the page image (the PDF's text layer is garbled there).  Up to x = 50 % both columns are
+// the basic thickness; aft of it the thickened sections with 1- and 2-percent-chord TE radius
+// (straight lines tangent to the TE circle and to the basic profile forward, p. 5).  x = 100 % (0,
+// on the TE circle) is not a point of the smooth distribution and is not used.
+constexpr std::array<double, 25> HERRIG_X_PCT = {0.0,  0.5,  0.75, 1.25, 2.5,  5.0,  7.5,  10.0, 15.0, 20.0, 25.0, 30.0, 35.0,
+                                                 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0};
+constexpr std::array<double, 25> HERRIG_TER1_PCT = {0.0,   0.752, 0.890, 1.124, 1.571, 2.222, 2.709, 3.111, 3.746,
+                                                    4.218, 4.570, 4.824, 4.982, 5.057, 5.029, 4.870, 4.570, 4.175,
+                                                    3.768, 3.362, 2.955, 2.549, 2.142, 1.735, 1.329};
+constexpr std::array<double, 25> HERRIG_TER2_PCT = {0.0,   0.752, 0.890, 1.124, 1.571, 2.222, 2.709, 3.111, 3.746,
+                                                    4.218, 4.570, 4.824, 4.982, 5.057, 5.029, 4.870, 4.574, 4.275,
+                                                    3.976, 3.677, 3.378, 3.080, 2.781, 2.482, 2.183};
+// SLOT (pending): the original blower-blade thickness (NACA 65-010 blower blade, the 0.0015 x addition
+// already included; RM L51G31 Table I) for te_radius = 0.0015, stations and half ordinates in percent of
+// chord.  Not yet entered: while empty, te_radius 0.0015 is refused (Naca65Params::validate).
+const std::vector<double> HERRIG_TABLE_I_X_PCT = {};
+const std::vector<double> HERRIG_TABLE_I_Y_PCT = {};
+constexpr double HERRIG_LE_RADIUS = 0.00666;  // L.E. radius / c: RM L51J16 Tables VI, VII; TN 3937 Table II
+constexpr double HERRIG_LINE_FROM = 0.95;     // beyond the last station: the column's straight line continued
+
 double smoothstep5(double t)
 {
     t = std::clamp(t, 0.0, 1.0);
@@ -120,13 +142,22 @@ void cubic_basis(const std::vector<double>& U, double eta, std::vector<double>& 
 
 }  // namespace
 
-std::string to_string(Variant v) { return v == Variant::EmeryBase ? "emery_base" : "kovach_sandercock"; }
+std::string to_string(Variant v)
+{
+    switch (v) {
+    case Variant::EmeryBase: return "emery_base";
+    case Variant::HerrigRoundTe: return "herrig_round_te";
+    case Variant::KovachSandercock: break;
+    }
+    return "kovach_sandercock";
+}
 
 Variant variant_from_string(const std::string& s)
 {
     if (s == "kovach_sandercock" || s == "kovach" || s == "Kovach") return Variant::KovachSandercock;
     if (s == "emery_base" || s == "emery" || s == "Emery") return Variant::EmeryBase;
-    throw std::invalid_argument("unknown NACA 65 variant '" + s + "' (kovach_sandercock or emery_base)");
+    if (s == "herrig_round_te") return Variant::HerrigRoundTe;
+    throw std::invalid_argument("unknown NACA 65 variant '" + s + "' (kovach_sandercock, emery_base or herrig_round_te)");
 }
 
 void Naca65Params::validate() const
@@ -134,6 +165,17 @@ void Naca65Params::validate() const
     if (!(std::isfinite(cl0) && cl0 >= 0.0 && cl0 <= 2.5)) throw std::invalid_argument("NACA 65: cl0 must be in [0, 2.5]");
     if (!(std::isfinite(t_max_over_c) && t_max_over_c >= 0.02 && t_max_over_c <= 0.20))
         throw std::invalid_argument("NACA 65: t_max_over_c must be in [0.02, 0.20]");
+    if (variant == Variant::HerrigRoundTe) {
+        if (std::abs(t_max_over_c - 0.10) > 1e-12)
+            throw std::invalid_argument("NACA 65 herrig_round_te: only t_max_over_c = 0.10 (the thickness of RM L51J16 Table V)");
+        const bool r1 = std::abs(te_radius - 0.01) <= 1e-12, r2 = std::abs(te_radius - 0.02) <= 1e-12;
+        const bool r015 = std::abs(te_radius - 0.0015) <= 1e-12;
+        if (r015 && (HERRIG_TABLE_I_X_PCT.empty() || HERRIG_TABLE_I_Y_PCT.size() != HERRIG_TABLE_I_X_PCT.size()))
+            throw std::invalid_argument("NACA 65 herrig_round_te: te_radius 0.0015 needs the blower-blade thickness of RM L51G31 "
+                                        "Table I, which is not entered yet");
+        if (!(r1 || r2 || r015))
+            throw std::invalid_argument("NACA 65 herrig_round_te: te_radius must be 0.01 or 0.02 (RM L51J16 Table V) or 0.0015");
+    }
 }
 
 std::string Naca65Params::designation() const
@@ -355,6 +397,7 @@ double Naca65Section::arc_station_raw(double x) const
 
 double Naca65Section::station(double x) const
 {
+    if (herrig()) return std::clamp(x, 0.0, 1.0);  // the chord stations of the NACA ordinate construction
     const double s = arc_station_raw(x) + end_piece_ * std::min(x / XI_MIN, 1.0) + end_piece_ * std::max((x - 1.0) / XI_MIN + 1.0, 0.0);
     return std::clamp(s / S_, 0.0, 1.0);
 }
@@ -363,6 +406,7 @@ double Naca65Section::x_of_station(double sig) const
 {
     if (sig <= 0.0) return 0.0;
     if (sig >= 1.0) return 1.0;
+    if (herrig()) return sig;
     return Math::brent_root([&](double q) { return station(q) - sig; }, 0.0, 1.0, 1e-15);
 }
 
@@ -374,6 +418,7 @@ Vec2 Naca65Section::camber_point(double x) const
 
 double Naca65Section::table_half_thickness(double sig) const
 {
+    if (herrig()) return herrig_half3(sig)[0];
     sig = std::clamp(sig, 0.0, 1.0);
     return p_.t_max_over_c / TABLE_T_MAX * H_.eval(std::sqrt(sig))[0];
 }
@@ -391,8 +436,16 @@ std::array<double, 3> table_half3(const Math::BSpline<1>& H, double scale, doubl
 }
 }  // namespace
 
+std::array<double, 3> Naca65Section::herrig_half3(double x) const
+{
+    x = std::clamp(x, 0.0, 1.0);
+    if (x > HERRIG_LINE_FROM) return {h95_[0] + h95_[1] * (x - HERRIG_LINE_FROM), h95_[1], 0.0};
+    return table_half3(H_, 1.0, x);
+}
+
 double Naca65Section::half_thickness(double sig) const
 {
+    if (herrig()) return herrig_half3(sig)[0];
     const double scale = p_.t_max_over_c / TABLE_T_MAX;
     const double ht = table_half3(H_, scale, sig)[0];
     if (p_.variant == Variant::EmeryBase || sig <= KOVACH_START - KOVACH_BLEND) return ht;
@@ -413,10 +466,11 @@ std::array<Vec2, 3> Naca65Section::surface(double x, double side) const
     const Vec2 n1 = -ph1 * tdir;
     const Vec2 n2 = -ph2 * tdir - ph1 * ph1 * n;
     const double sig = station(x);
-    const double s1 = sq / S_, s2 = y1 * y2 / (sq * S_);
+    const bool hr = herrig();
+    const double s1 = hr ? 1.0 : sq / S_, s2 = hr ? 0.0 : y1 * y2 / (sq * S_);
     // h(sigma) and its derivatives, Kovach taper and blend included
     const double scale = p_.t_max_over_c / TABLE_T_MAX;
-    auto h3 = table_half3(H_, scale, sig);
+    auto h3 = hr ? herrig_half3(sig) : table_half3(H_, scale, sig);
     if (p_.variant == Variant::KovachSandercock && sig > KOVACH_START - KOVACH_BLEND) {
         const double sl = (h_tan_ - h_start_) / (sig_tan_ - KOVACH_START);
         const std::array<double, 3> L = {h_start_ + sl * (sig - KOVACH_START), sl, 0.0};
@@ -439,8 +493,29 @@ std::array<Vec2, 3> Naca65Section::surface(double x, double side) const
 void Naca65Section::build()
 {
     const auto& T = table41();
-    // thickness law: quintic in z = sqrt(station), h''' = h'''' = 0 at both ends
-    {
+    if (herrig()) {
+        // RM L51J16 Table V: the same quintic in z = sqrt(x) through the column's stations 0 .. 0.95
+        const auto& col = std::abs(p_.te_radius - 0.02) <= 1e-12 ? HERRIG_TER2_PCT : HERRIG_TER1_PCT;
+        const std::size_t n = HERRIG_X_PCT.size();
+        std::vector<double> z(n), U;
+        std::vector<Math::Constraint<1>> cons;
+        for (std::size_t i = 0; i < n; ++i) z[i] = std::sqrt(HERRIG_X_PCT[i] / 100.0);
+        for (int i = 0; i < 6; ++i) U.push_back(z.front());
+        for (std::size_t i = 1; i + 1 < n; ++i) U.push_back(z[i]);
+        for (int i = 0; i < 6; ++i) U.push_back(z.back());
+        cons.push_back({z.front(), 0, Math::Vec<1>(col.front() / 100.0)});
+        cons.push_back({z.front(), 3, Math::Vec<1>(0.0)});
+        cons.push_back({z.front(), 4, Math::Vec<1>(0.0)});
+        for (std::size_t i = 1; i + 1 < n; ++i) cons.push_back({z[i], 0, Math::Vec<1>(col[i] / 100.0)});
+        cons.push_back({z.back(), 4, Math::Vec<1>(0.0)});
+        cons.push_back({z.back(), 3, Math::Vec<1>(0.0)});
+        cons.push_back({z.back(), 0, Math::Vec<1>(col.back() / 100.0)});
+        H_ = Math::solve_bspline<1>(5, U, cons);
+        const auto e = table_half3(H_, 1.0, HERRIG_LINE_FROM);
+        h95_[0] = e[0];
+        h95_[1] = e[1];
+    } else {
+        // thickness law: quintic in z = sqrt(station), h''' = h'''' = 0 at both ends
         std::vector<double> z(26), U;
         std::vector<Math::Constraint<1>> cons;
         for (std::size_t i = 0; i < 26; ++i) z[i] = std::sqrt(T.x[i]);
@@ -499,12 +574,23 @@ void Naca65Section::build()
         meta_.max_thickness = 2.0 * half_thickness(sm);
     }
     // LE nose (TURBOlenza _naca65_nose)
-    meta_.le_radius = TABLE_LE_RADIUS * std::pow(p_.t_max_over_c / TABLE_T_MAX, 2);
+    meta_.le_radius = herrig() ? HERRIG_LE_RADIUS : TABLE_LE_RADIUS * std::pow(p_.t_max_over_c / TABLE_T_MAX, 2);
     const double phi_le = std::atan(a10(LE_TANGENT_X, p_.cl0)[1]);
     meta_.le_center = meta_.le_radius * Vec2(std::cos(phi_le), std::sin(phi_le));
     build_le(0);
     build_le(1);
     build_te();
+    if (herrig()) {
+        // the metadata in BladeGen's frame (the TE point (te_x_, 0) -> (1, 0); see the header)
+        const double f = 1.0 / te_x_;
+        meta_.le_radius *= f;
+        meta_.le_center *= f;
+        meta_.max_thickness *= f;
+        meta_.camber_length *= f;
+        meta_.te_radius = te_r_ * f;
+        meta_.te_center = te_c_ * f;
+        meta_.te_point_x = te_x_;
+    }
 }
 
 void Naca65Section::build_le(int k)
@@ -574,6 +660,43 @@ void Naca65Section::build_le(int k)
 void Naca65Section::build_te()
 {
     const Vec2 te(1.0, 0.0);
+    if (herrig()) {
+        // the circle of radius r tangent to both surfaces: centre S - r N on each side (N outward unit normal)
+        const double r = p_.te_radius;
+        auto centre = [&](double x, double side) {
+            const auto P = surface(x, side);
+            const Vec2 t = Math::unit<2>(Vec2(P[1]));
+            const Vec2 n = side * left_normal(t);  // SS: left of LE -> TE; PS: right
+            return Vec2(P[0] - r * n);
+        };
+        double xs = 1.0 - r, xp = 1.0 - r;
+        Vec2 F = centre(xs, 1.0) - centre(xp, -1.0);
+        for (int it = 0; it < 60 && F.norm() > 1e-15; ++it) {
+            const double h = 1e-7;
+            const Vec2 js = (centre(xs + h, 1.0) - centre(xs - h, 1.0)) / (2.0 * h);
+            const Vec2 jp = -(centre(xp + h, -1.0) - centre(xp - h, -1.0)) / (2.0 * h);
+            Eigen::Matrix2d J;
+            J << js.x(), jp.x(), js.y(), jp.y();
+            const Eigen::Vector2d d = J.colPivHouseholderQr().solve(-Eigen::Vector2d(F.x(), F.y()));
+            xs = std::clamp(xs + d(0), 0.5, 1.0 - 1e-6);
+            xp = std::clamp(xp + d(1), 0.5, 1.0 - 1e-6);
+            F = centre(xs, 1.0) - centre(xp, -1.0);
+        }
+        if (!(F.norm() <= 1e-12)) throw std::invalid_argument("NACA 65 herrig_round_te: no TE circle tangent to both surfaces");
+        te_c_ = centre(xs, 1.0);
+        te_r_ = r;
+        if (!(std::abs(te_c_.y()) < r)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE circle does not cross the chord line");
+        te_x_ = te_c_.x() + std::sqrt(r * r - te_c_.y() * te_c_.y());
+        const Vec2 a = surface(xs, 1.0)[0] - te_c_, b = surface(xp, -1.0)[0] - te_c_;
+        te_a_[0] = std::atan2(a.y(), a.x());
+        te_a_[1] = std::atan2(b.y(), b.x());
+        te_a_end_ = std::atan2(-te_c_.y(), te_x_ - te_c_.x());
+        if (!(te_a_[0] > te_a_end_ && te_a_end_ > te_a_[1]))
+            throw std::invalid_argument("NACA 65 herrig_round_te: the TE arc does not run aft between its tangency points");
+        x_body_end_[0] = meta_.te_start_x[0] = xs;
+        x_body_end_[1] = meta_.te_start_x[1] = xp;
+        return;
+    }
     if (p_.variant == Variant::EmeryBase) {
         // C2 closing piece from x = 0.995 to the sharp TE, along TURBOlenza's closing direction
         for (int k = 0; k < 2; ++k) {
@@ -634,6 +757,12 @@ void Naca65Section::build_te()
 
 Naca65Section::Point3 Naca65Section::te_piece(int k, double u) const
 {
+    if (herrig()) {
+        // the TE arc, tangency point (u = 0) -> TE point (u = 1), nominal frame
+        const double a0 = te_a_[k], da = te_a_end_ - a0, a = a0 + u * da;
+        const Vec2 e(std::cos(a), std::sin(a)), f(-std::sin(a), std::cos(a));
+        return {te_c_ + te_r_ * e, te_r_ * da * f, -te_r_ * da * da * e};
+    }
     if (p_.variant == Variant::EmeryBase) {
         const auto d = te_close_[k].derivs(u, 2);
         return {d[0], d[1], d[2]};
@@ -677,8 +806,14 @@ Profile::CurveSample Naca65Section::sample_side(Profile::Side side_id, int n_edg
     for (int i = 1; i < n_edge; ++i) {
         const auto P = te_piece(k, static_cast<double>(i) / (n_edge - 1));
         const double sp = P.d1.norm();
-        push(i == n_edge - 1 ? Vec2(1.0, 0.0) : P.p, sp > 0 ? cross2(P.d1, P.d2) / (sp * sp * sp) : 0.0,
+        push(i == n_edge - 1 ? Vec2(herrig() ? te_x_ : 1.0, 0.0) : P.p, sp > 0 ? cross2(P.d1, P.d2) / (sp * sp * sp) : 0.0,
              static_cast<int>(Profile::Piece::TrailingEdge));
+    }
+    if (herrig()) {
+        // nominal frame -> BladeGen's: the TE point (te_x_, 0) to (1, 0)
+        for (auto& q : c.xy) q /= te_x_;
+        for (auto& kk : c.kappa) kk *= te_x_;
+        c.xy.back() = Vec2(1.0, 0.0);
     }
     c.s.assign(c.xy.size(), 0.0);
     for (std::size_t i = 1; i < c.xy.size(); ++i) c.s[i] = c.s[i - 1] + (c.xy[i] - c.xy[i - 1]).norm();
@@ -718,7 +853,7 @@ Profile::QualityReport check_quality(const Naca65Section& s, const Profile::Qual
     if (s.sharp_te())
         rep.issues.push_back({Profile::Severity::Info, "sharp_te", "sharp trailing edge (emery_base): a design corner",
                               Vec2(1.0, 0.0)});
-    rep.min_thickness = 2.0 * s.half_thickness(0.97);
+    rep.min_thickness = 2.0 * s.half_thickness(0.97) / s.metadata().te_point_x;
     std::stable_sort(rep.issues.begin(), rep.issues.end(),
                      [](const Profile::Issue& a, const Profile::Issue& b) { return a.severity > b.severity; });
     return rep;

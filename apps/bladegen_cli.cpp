@@ -6,13 +6,13 @@
 //       C2 NURBS blade, trimmed solid, optional hub fillet; writes the blade and hub+blade
 //   bladegen fit <sides.csv> <out.json> [--ss x,y] [--ps x,y] [--negate-y] [--fairness w]
 //       inverse design from published coordinates (unstaggered frame)
-//   bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base] [--csv sides.csv] [--fit out.json]
+//   bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base|herrig_round_te] [--csv sides.csv] [--fit out.json]
 //       parametric NACA 65-(cl0 A10) t/c section: quality report, side coordinates and curvature,
 //       optionally the custom profile parameters fitted to it (NACA 65 + Custom)
 //   bladegen export-sections <blade.json> --span s[,s...] [--out f.json] [--n-edge 40] [--n-body 160] [--channel-points 2001]
 //       versioned JSON (format "bladegen.sections") of the sections at the span fractions (0 = hub):
 //       SS / PS points LE -> TE in (m', theta) and (z, r, theta), LE / TE, streamline, channel, pitch
-//   bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base --chord c
+//   bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base|herrig_round_te --chord c
 //            --stagger deg --solidity s [--stations 101] [--n-edge 40] [--out f.json]
 //       the planar NACA 65 cascade section (axial x, tangential y), staggered, pitch = chord / solidity
 //   bladegen demo <out dir>
@@ -49,10 +49,10 @@ int usage()
                  "  bladegen profile <profile.json> [--csv curvature.csv]\n"
                  "  bladegen build <blade.json> <out.step> [--fillet R_mm] [--unit mm|m]\n"
                  "  bladegen fit <sides.csv> <out.json> [--ss x,y] [--ps x,y] [--negate-y] [--fairness w]\n"
-                 "  bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base] [--csv sides.csv] [--fit out.json]\n"
+                 "  bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base|herrig_round_te] [--csv sides.csv] [--fit out.json]\n"
                  "  bladegen export-sections <blade.json> --span s[,s...] [--out f.json] [--n-edge 40] [--n-body 160]\n"
                  "                           [--channel-points 2001]\n"
-                 "  bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base --chord c\n"
+                 "  bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base|herrig_round_te --chord c\n"
                  "                           --stagger deg --solidity s [--stations 101] [--n-edge 40] [--out f.json]\n"
                  "  bladegen demo <out dir>\n"
                  "  bladegen version\n");

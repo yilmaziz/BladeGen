@@ -53,7 +53,9 @@
 ///      - te_radius 0.01 / 0.02: RM L51J16 Table V (p. 17), the 1- and 2-percent T.E.R. columns, x = 0 .. 95 %;
 ///        the straight line tangent to that curve and to the circle centred at (1 - te_radius, 0) (through
 ///        (1, 0)): its forward tangency xi_a the last root on [0.6, 0.95] of dist(centre, tangent at xi) - r
-///        (Brent);
+///        (a scan from 0.95 down, then Brent).  The rule is fixed but the choice is the interpolation ripple's:
+///        the columns are straight aft of 55 %, the function has 5 (0.01) / 7 (0.02) roots there, and another root
+///        would move the thickness by up to 1.3e-5 c (Naca65.cpp, build_herrig_te_form);
 ///    then the circle.  G1 at xi_a (the curve's curvature to the line's zero) and at the circle tangency xi_t;
 ///  * the camber: the thickness form laid about the mean line by the NACA ordinate construction
 ///    (x_u = x - y_t sin(theta), y_u = y_c + y_t cos(theta), Abbott, von Doenhoff & Stivers, NACA Rep.
@@ -73,7 +75,9 @@
 ///    (checked at 48 points and quarter steps), and below 0.6 / h (regular offsets).  When no such blend starts
 ///    at x = 0.95, it starts earlier in steps of 0.0025 (to 0.90) while the mean line at x = 0.95 stays within
 ///    1e-4 of the A10; when none does, the latest feasible one within that bound is kept and
-///    Naca65Metadata::te_blend_convex is false (check_quality reports the inflections);
+///    Naca65Metadata::te_blend_checks_convex is false (check_quality reports the inflections); the check points end 1/48
+///    of the blend before the arc, and a dense scan of the whole blend reports the reversed patches it finds
+///    (Naca65Metadata::te_blend_reversal_*, te_blend_sign_kept);
 ///  * the LE: the nose circle R_LE = 0.00666 (the L.E. radius of RM L51J16 Tables VI / VII and TN 3937
 ///    Table II), centred on the mean-line tangent at x/c = 0.005, and BladeGen's own
 ///    monotone_curvature_fair, unchanged;
@@ -158,7 +162,9 @@ struct Naca65Metadata
     double te_radius = 0.0;        ///< 0 for the sharp Emery TE
     Vec2 te_center{1.0, 0.0};
     /// HerrigRoundTe: x of BladeGen's TE point in the nominal frame (one BladeGen chord = te_point_x
-    /// nominal chords); 1 for the other variants.  The other metadata are in BladeGen's frame.
+    /// nominal chords, the tables' 0 .. 100 % chord); exactly 1 for 0.01 / 0.02 and for the other variants
+    /// (1.0014876 for 0.0015).  A user who gives the nominal chord c_nom needs the BladeGen chord
+    /// te_point_x c_nom (TURBOlenza: Turbolenza::NominalChord).  The other metadata are in BladeGen's frame.
     double te_point_x = 1.0;
     /// HerrigRoundTe: the thickness-plane stations where the TE line leaves the Table V curve (xi_a) and meets
     /// the TE circle (xi_t), and the chord station x_b where the circle starts on both sides; 0 otherwise.
@@ -166,9 +172,17 @@ struct Naca65Metadata
     /// HerrigRoundTe: where the mean line leaves the A10 for the concave fair blend to the straight TE line (0.95 when
     /// possible, else earlier); 0 otherwise.
     double te_mean_blend_x = 0.0;
-    /// HerrigRoundTe: both surfaces keep their curvature sign (the tables': SS convex, PS concave) over the mean-line
-    /// blend up to its last check point, 1/48 of the blend before the arc (no inflection there).
-    bool te_blend_convex = false;
+    /// HerrigRoundTe: the blend construction's own check passed: both surfaces keep the tables' curvature sign (SS
+    /// convex, PS concave aft) at its check points, which end 1/48 of the blend before the arc.  It says nothing about
+    /// that last 1/48: there the 0.0015 section, whose flag is true, has a small reversed patch on the SS (see
+    /// te_blend_reversal_*).  false otherwise (0.02: reversed patches inside the checked range; the other variants).
+    bool te_blend_checks_convex = false;
+    /// HerrigRoundTe: the dense scan of the WHOLE blend (te_mean_blend_x, te_circle_x), per side (suction, pressure):
+    /// the first and the last chord station (nominal) where the surface curvature does not have the tables' sign, and
+    /// the largest such curvature (nominal frame, 1 / chord); all 0 where none is found.  te_blend_sign_kept: none on
+    /// either side.  A report only: the geometry is built without it.
+    double te_blend_reversal_from[2] = {0, 0}, te_blend_reversal_to[2] = {0, 0}, te_blend_reversal_kappa[2] = {0, 0};
+    bool te_blend_sign_kept = false;
     double camber_angle = 0.0, chi_le = 0.0, chi_te = 0.0;
     double max_thickness = 0.0, max_thickness_station = 0.0;
     double le_fairness[2] = {0, 0};      ///< suction, pressure
@@ -232,9 +246,10 @@ private:
     double te_xi_a_ = 1.0, te_h_a_ = 0.0, te_s_l_ = 0.0, te_xi_t_ = 1.0, te_h_t_ = 0.0, te_x_b_ = 1.0;
     double te_cx_ = 1.0;          // thickness-plane centre of the TE circle
     double te_x_m_ = 0.95;        // where the mean-line blend leaves the A10
-    bool te_blend_convex_ = false;  // both surfaces convex over the blend
+    bool te_blend_checks_convex_ = false;  // the blend's check points kept both surfaces' curvature sign
+    std::array<double, 3> te_rev_[2] = {{0, 0, 0}, {0, 0, 0}};  // the whole-blend sign scan: from, to, max reversed kappa
     bool herrig_table_i_ = false; // te_radius 0.0015: Report 1368 Table I
-    Math::BSpline<1> mean_bs_;    // the concave fair mean-line blend on (0.95, x_b), in u = (x - 0.95) / (x_b - 0.95)
+    Math::BSpline<1> mean_bs_;    // the concave fair mean-line blend on (x_m, x_b), in u = (x - x_m) / (x_b - x_m)
     Math::BSpline2 phi_bs_;       // the fair station blend on (0.95, x_b): the graph (u, xi(u))
     WhewellFair le_[2];
     double x_body_start_[2] = {0, 0}, x_body_end_[2] = {1, 1};
@@ -246,5 +261,10 @@ private:
 /// Profile quality of a NACA 65 section (the same checks as Profile2D's; a sharp Emery TE
 /// is a design corner, reported as information).
 [[nodiscard]] Profile::QualityReport check_quality(const Naca65Section& s, const Profile::QualityOptions& opt = {});
+
+/// The section's label for readouts and reports: "<designation> (<variant>)", e.g. "NACA 65-(12A10)10 (emery_base)";
+/// herrig_round_te adds its TE radius and, when it is not 1, the TE point's x in nominal chords:
+/// "NACA 65-(12A10)10 (herrig_round_te, TE_r 0.0015 c_nom, TE point x = 1.0014876 c_nom)".
+[[nodiscard]] std::string section_label(const Naca65Section& s);
 
 }  // namespace BladeGen::Naca

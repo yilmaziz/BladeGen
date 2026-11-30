@@ -30,6 +30,15 @@ py::dict metadata_dict(const Naca65Metadata& m)
     d["te_circle_deviation"] = m.te_circle_deviation;
     d["camber_length"] = m.camber_length;
     d["te_point_x"] = m.te_point_x;
+    d["te_line_xi"] = m.te_line_xi;
+    d["te_circle_xi"] = m.te_circle_xi;
+    d["te_circle_x"] = m.te_circle_x;
+    d["te_mean_blend_x"] = m.te_mean_blend_x;
+    d["te_blend_checks_convex"] = m.te_blend_checks_convex;
+    d["te_blend_reversal_from"] = py::make_tuple(m.te_blend_reversal_from[0], m.te_blend_reversal_from[1]);
+    d["te_blend_reversal_to"] = py::make_tuple(m.te_blend_reversal_to[0], m.te_blend_reversal_to[1]);
+    d["te_blend_reversal_kappa"] = py::make_tuple(m.te_blend_reversal_kappa[0], m.te_blend_reversal_kappa[1]);
+    d["te_blend_sign_kept"] = m.te_blend_sign_kept;
     return d;
 }
 
@@ -39,13 +48,17 @@ void bind_naca(py::module_& m)
 {
     py::enum_<Variant>(m, "Naca65Variant")
         .value("KovachSandercock", Variant::KovachSandercock)
-        .value("EmeryBase", Variant::EmeryBase);
+        .value("EmeryBase", Variant::EmeryBase)
+        .value("HerrigRoundTe", Variant::HerrigRoundTe);
     m.def("naca65_variant", &variant_from_string, py::arg("name"), "'kovach_sandercock', 'emery_base' or 'herrig_round_te'");
 
     py::class_<Naca65Params>(m, "Naca65Params")
         .def(py::init<>())
-        .def(py::init([](double cl0, double t, const std::string& v) { return Naca65Params{cl0, t, variant_from_string(v)}; }),
-             py::arg("cl0") = 1.2, py::arg("t_max_over_c") = 0.10, py::arg("variant") = "kovach_sandercock")
+        .def(py::init([](double cl0, double t, const std::string& v, double te_radius) {
+                 return Naca65Params{cl0, t, variant_from_string(v), te_radius};
+             }),
+             py::arg("cl0") = 1.2, py::arg("t_max_over_c") = 0.10, py::arg("variant") = "kovach_sandercock",
+             py::arg("te_radius") = Naca65Params{}.te_radius)
         .def_readwrite("cl0", &Naca65Params::cl0)
         .def_readwrite("t_max_over_c", &Naca65Params::t_max_over_c)
         .def_readwrite("te_radius", &Naca65Params::te_radius)

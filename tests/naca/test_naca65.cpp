@@ -6,6 +6,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -340,20 +341,20 @@ TEST_CASE("herrig_round_te: the TE circle on the straight mean line, the concave
             CHECK((L[1] - R[1]).norm() < 1e-6);
             CHECK((L[2] - R[2]).norm() < 1e-3);
             // the blend's surfaces keep the table's curvature sign (SS convex, PS concave aft: both clockwise LE -> TE)
-            // up to the last floor point, 1/48 of the blend before the arc (Naca65Metadata::te_blend_convex)
+            // up to the last floor point, 1/48 of the blend before the arc (Naca65Metadata::te_blend_checks_convex)
             int turned = 0;
             for (int i = 0; i < 400; ++i) {
                 const auto P = s.surface(xm + (xb - xm) * (47.0 / 48.0) * (i + 0.5) / 400.0, side);
                 if (!(BladeGen::Math::cross2(P[1], P[2]) < 0.0)) ++turned;
             }
-            if (m.te_blend_convex) CHECK(turned == 0);
+            if (m.te_blend_checks_convex) CHECK(turned == 0);
         }
-        // 1 % and 0.15 %: the blend from x = 0.95 keeps both surfaces' curvature sign; 2 %: not within the station rule
+        // 1 % and 0.15 %: the blend from x = 0.95 passes its checks; 2 %: not within the station rule
         if (r < 0.015) {
-            CHECK(m.te_blend_convex);
+            CHECK(m.te_blend_checks_convex);
             CHECK(xm == 0.95);
         } else {
-            CHECK_FALSE(m.te_blend_convex);
+            CHECK_FALSE(m.te_blend_checks_convex);
         }
         for (int k = 0; k < 2; ++k) {
             const double side = k == 0 ? 1.0 : -1.0;
@@ -379,6 +380,63 @@ TEST_CASE("herrig_round_te: the TE circle on the straight mean line, the concave
         CHECK(q.ok());
         CHECK(q.self_intersections == 0);
     }
+}
+
+TEST_CASE("herrig_round_te: the whole-blend curvature-sign report is what the surfaces do", "[naca][herrig]")
+{
+    // an independent scan (other stations than the section's) of the whole blend (x_m, x_b): the reversed stations
+    for (double r : {0.0015, 0.01, 0.02}) {
+        const Naca65Section s(herrig(r));
+        const auto& m = s.metadata();
+        const double xm = m.te_mean_blend_x, xb = m.te_circle_x;
+        for (int k = 0; k < 2; ++k) {
+            double from = 0.0, to = 0.0, kmax = 0.0;
+            const int n = 7919;
+            for (int i = 1; i < n; ++i) {
+                const double x = xm + (xb - xm) * i / n;
+                const auto P = s.surface(x, k == 0 ? 1.0 : -1.0);
+                const double sp = P[1].norm(), kap = BladeGen::Math::cross2(P[1], P[2]) / (sp * sp * sp);
+                if (kap < 0.0) continue;
+                if (from == 0.0) from = x;
+                to = x;
+                kmax = std::max(kmax, kap);
+            }
+            CAPTURE(r, k, from, to, kmax);
+            CHECK((m.te_blend_reversal_from[k] == 0.0) == (from == 0.0));
+            if (from == 0.0) continue;
+            const double h = (xb - xm) / 4000.0 + (xb - xm) / n;  // the two scans' steps
+            CHECK(std::abs(m.te_blend_reversal_from[k] - from) <= h);
+            CHECK(std::abs(m.te_blend_reversal_to[k] - to) <= h);
+            CHECK(m.te_blend_reversal_kappa[k] == Approx(kmax).epsilon(0.05));
+        }
+    }
+    // the accepted geometries, as they are: 1 % keeps the sign over the whole blend; 0.15 % passes the blend's own
+    // checks but has a reversed SS patch in the last 1/48 of the blend (none on the PS); 2 % has reversals on both sides
+    const Naca65Section a(herrig(0.01)), b(herrig(0.0015)), c(herrig(0.02));
+    CHECK(a.metadata().te_blend_sign_kept);
+    CHECK(a.metadata().te_blend_checks_convex);
+    const auto& mb = b.metadata();
+    CHECK(mb.te_blend_checks_convex);
+    CHECK_FALSE(mb.te_blend_sign_kept);
+    CHECK(mb.te_blend_reversal_from[0] > mb.te_circle_x - (mb.te_circle_x - mb.te_mean_blend_x) / 48.0);
+    CHECK(mb.te_blend_reversal_from[1] == 0.0);
+    CHECK_FALSE(c.metadata().te_blend_sign_kept);
+    CHECK_FALSE(c.metadata().te_blend_checks_convex);
+    CHECK(c.metadata().te_blend_reversal_from[0] > 0.0);
+    CHECK(c.metadata().te_blend_reversal_from[1] > 0.0);
+    // the other variants report nothing
+    const Naca65Section k(Naca65Params{});
+    CHECK(k.metadata().te_blend_reversal_from[0] == 0.0);
+    CHECK_FALSE(k.metadata().te_blend_sign_kept);
+}
+
+TEST_CASE("herrig_round_te: the TE line's forward tangency is the last root (the documented rule, pinned)", "[naca][herrig]")
+{
+    // Naca65.cpp build_herrig_te_form: the root of dist(centre, tangent) - r nearest x = 0.95.  The values of the
+    // accepted geometries (BladeGen 63b351e); a different root (0.01: 0.6266 .. 0.8136; 0.02: 0.6202 .. 0.8731) fails
+    CHECK(Naca65Section(herrig(0.01)).metadata().te_line_xi == Approx(0.901670759663961).margin(1e-12));
+    CHECK(Naca65Section(herrig(0.02)).metadata().te_line_xi == Approx(0.935215928048255).margin(1e-12));
+    CHECK(Naca65Section(herrig(0.0015)).metadata().te_line_xi == 1.0);
 }
 
 TEST_CASE("herrig_round_te: refused outside the published construction", "[naca][herrig]")

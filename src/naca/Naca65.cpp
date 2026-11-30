@@ -7,8 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -86,6 +86,7 @@ constexpr double HERRIG_LE_RADIUS = 0.00666;  // L.E. radius / c: RM L51J16 Tabl
 constexpr double HERRIG_LAST_STATION = 0.95;  // the last station of Table V before the TE (x = 100 % is on the TE circle)
 constexpr double HERRIG_TE_SLOPE = -0.505;     // "slope of radius through T.E." (RM L51J16 Tables VI, VII)
 constexpr double HERRIG_TANGENT_FROM = 0.6;      // the forward tangency of the TE line is searched on [0.6, 0.95]
+constexpr int HERRIG_TANGENT_SCAN = 700;         // ... by sign changes on this many uniform steps from 0.95 down
 constexpr double HERRIG_CONCAVITY_MARGIN = 1.5;  // the mean line's concavity floor over the thickness term (blend)
 constexpr int HERRIG_FLOOR_POINTS = 48;          // where the floor is imposed (uniform in the blend)
 constexpr double HERRIG_BLEND_STEP = 0.0025;     // the mean-line blend's start moves forward in these steps ...
@@ -93,11 +94,12 @@ constexpr int HERRIG_BLEND_STEPS = 20;           // ... at most this many times 
 constexpr double HERRIG_CURVATURE_CAP = 0.6;     // the blend's |y''| times the local half thickness stays below this
 constexpr int HERRIG_FLOOR_ROUNDS = 12;          // raises of the floor where a surface still turns its curvature
 constexpr double HERRIG_STATION_DEVIATION = 1e-4; // an earlier blend may move the mean line at x = 0.95 by at most this
+constexpr int HERRIG_SIGN_SCAN = 4000;           // the reported curvature-sign scan of the whole blend (metadata only)
 
 /// A planar fair B-spline (math/FairCurve.hpp) for a graph y(x) on [a, b], in the normalised parameter
-/// u = (x - a) / (b - a) (x component = u itself): the minimum third-derivative energy y with
-/// d^k y / dx^k = f0[k] at a and f1[k] at b (degree 5, 8 uniform spans, as the Kovach TE connector).  Evaluate with
-/// fair_graph_eval.
+/// u = (x - a) / (b - a) (x component = u itself): the y of minimum energy int (d^energy y / du^energy)^2 du (the
+/// third derivative by default, as fair_bspline) with d^k y / dx^k = f0[k] at a and f1[k] at b (degree 5, 8 uniform
+/// spans, as the Kovach TE connector).  Evaluate with fair_graph_eval.
 Math::BSpline2 fair_graph(double a, double b, const std::vector<double>& f0, const std::vector<double>& f1, int energy = 3)
 {
     constexpr int deg = 5, spans = 8;
@@ -320,9 +322,9 @@ void Naca65Params::validate() const
     if (variant == Variant::HerrigRoundTe) {
         if (std::abs(t_max_over_c - 0.10) > 1e-12)
             throw std::invalid_argument("NACA 65 herrig_round_te: only t_max_over_c = 0.10 (the thickness of RM L51J16 Table V)");
-        const bool r1 = std::abs(te_radius - 0.01) <= 1e-12, r2 = std::abs(te_radius - 0.02) <= 1e-12;
-        const bool r015 = std::abs(te_radius - 0.0015) <= 1e-12;
-        if (!(r1 || r2 || r015))
+        const bool r015 = std::abs(te_radius - 0.0015) <= 1e-12, r1 = std::abs(te_radius - 0.01) <= 1e-12,
+                   r2 = std::abs(te_radius - 0.02) <= 1e-12;
+        if (!(r015 || r1 || r2))
             throw std::invalid_argument("NACA 65 herrig_round_te: te_radius must be 0.0015 (NACA Report 1368 Table I) or "
                                         "0.01 / 0.02 (RM L51J16 Table V)");
     }
@@ -590,13 +592,13 @@ std::array<double, 3> table_half3(const Math::BSpline<1>& H, double scale, doubl
 }
 }  // namespace
 
-std::array<double, 3> Naca65Section::herrig_half3(double x) const
+std::array<double, 3> Naca65Section::herrig_half3(double xi) const
 {
-    x = std::clamp(x, 0.0, 2.0);
-    if (x <= te_xi_a_) return table_half3(H_, 1.0, x);
-    if (x <= te_xi_t_) return {te_h_a_ + te_s_l_ * (x - te_xi_a_), te_s_l_, 0.0};
-    // the TE circle of the thickness plane, centre (te_cx_, 0): h = sqrt(r^2 - (x - te_cx_)^2)
-    const double r = p_.te_radius, u = std::min(x - te_cx_, r * (1.0 - 1e-12)), h = std::sqrt(r * r - u * u);
+    xi = std::clamp(xi, 0.0, 2.0);
+    if (xi <= te_xi_a_) return table_half3(H_, 1.0, xi);
+    if (xi <= te_xi_t_) return {te_h_a_ + te_s_l_ * (xi - te_xi_a_), te_s_l_, 0.0};
+    // the TE circle of the thickness plane, centre (te_cx_, 0): h = sqrt(r^2 - (xi - te_cx_)^2)
+    const double r = p_.te_radius, u = std::min(xi - te_cx_, r * (1.0 - 1e-12)), h = std::sqrt(r * r - u * u);
     return {h, -u / h, -r * r / (h * h * h)};
 }
 
@@ -631,7 +633,8 @@ double Naca65Section::half_thickness(double sig) const
 std::array<Vec2, 3> Naca65Section::surface(double x, double side) const
 {
     if (!(x > 0.0 && (x < 1.0 || (herrig() && x <= te_x_b_))))
-        throw std::invalid_argument("Naca65Section::surface: x must lie in (0, 1)");
+        throw std::invalid_argument(herrig() ? "Naca65Section::surface: x must lie in (0, x_b] (herrig_round_te: x_b the TE arc's start)"
+                                             : "Naca65Section::surface: x must lie in (0, 1)");
     const bool hr = herrig();
     const auto c = hr ? herrig_mean(x) : a10(x, p_.cl0);
     const double y1 = c[1], y2 = c[2], y3 = c[3];
@@ -669,8 +672,8 @@ void Naca65Section::build()
 {
     const auto& T = table41();
     if (herrig()) {
-        // RM L51J16 Table V: the same quintic in z = sqrt(x) through the column's stations 0 .. 0.95
-        // the source column: Report 1368 Table I (te_radius 0.0015, to x = 100 %) or RM L51J16 Table V (to 95 %)
+        // the same quintic in z = sqrt(x) through the source column's stations: Report 1368 Table I (te_radius
+        // 0.0015, x = 0 .. 100 %) or RM L51J16 Table V (0.01 / 0.02, x = 0 .. 95 %)
         herrig_table_i_ = std::abs(p_.te_radius - 0.0015) <= 1e-12;
         std::vector<double> X, col;
         if (herrig_table_i_) {
@@ -777,7 +780,13 @@ void Naca65Section::build()
         meta_.te_circle_xi = te_xi_t_;
         meta_.te_circle_x = te_x_b_;
         meta_.te_mean_blend_x = te_x_m_;
-        meta_.te_blend_convex = te_blend_convex_;
+        meta_.te_blend_checks_convex = te_blend_checks_convex_;
+        for (int k = 0; k < 2; ++k) {
+            meta_.te_blend_reversal_from[k] = te_rev_[k][0];
+            meta_.te_blend_reversal_to[k] = te_rev_[k][1];
+            meta_.te_blend_reversal_kappa[k] = te_rev_[k][2];
+        }
+        meta_.te_blend_sign_kept = te_rev_[0][0] == 0.0 && te_rev_[1][0] == 0.0;  // no scan station reversed
     }
 }
 
@@ -864,13 +873,23 @@ void Naca65Section::build_herrig_te_form()
         te_cx_ = 1.0 + (r * std::sqrt(1.0 + te_s_l_ * te_s_l_) - te_h_a_) / te_s_l_;
     } else {
         te_cx_ = 1.0 - r;
+        // The rule for xi_a (deterministic, fixed: the accepted 1 % / 2 % geometries are built by it).  From x = 0.60
+        // (0.01) / 0.55 (0.02) on, the Table V columns are the straight line tangent to the TE circle (to 3 digits),
+        // so the quintic through them is that line plus its interpolation ripple, and f has several roots on [0.6, 0.95], each a
+        // tangency of a line to the ripple (0.01: 5 roots, 0.02: 7, at 0.62 .. 0.94).  Which one closes the curve is a
+        // property of the ripple, not of the tables; the rule takes the LAST one, the root nearest the TE: f is
+        // evaluated at HERRIG_TANGENT_SCAN uniform steps from 0.95 down to 0.6, the first step whose sign differs from
+        // f(0.95) brackets it, and Brent solves it to 1e-15.  (A scan 500 times finer finds no other root aft of it.)
+        // Any other root gives a thickness form within 1.3e-5 c of this one (measured: max |dh| over [0.6, 1], the
+        // forward roots of 0.01 / 0.02), the order of the tables' rounding (0.5e-5 c) but far above 1e-9 c: no other
+        // rule reproduces this geometry, so the rule is kept and stated here.
         auto f = [&](double xi) {
             const auto h = table_half3(H_, 1.0, xi);
             return (h[0] + h[1] * (te_cx_ - xi)) / std::sqrt(1.0 + h[1] * h[1]) - r;
         };
-        const int n = 700;
+        const int n = HERRIG_TANGENT_SCAN;
         double hi = HERRIG_LAST_STATION, fhi = f(hi), lo = hi;
-        bool found = std::abs(fhi) == 0.0;
+        bool found = fhi == 0.0;
         for (int i = 1; i <= n && !found; ++i) {
             lo = HERRIG_LAST_STATION - (HERRIG_LAST_STATION - HERRIG_TANGENT_FROM) * i / n;
             const double flo = f(lo);
@@ -887,9 +906,9 @@ void Naca65Section::build_herrig_te_form()
     te_xi_t_ = te_cx_ - r * te_s_l_ / w;  // centre + r (-s, 1) / w
     te_h_t_ = r / w;
     // (2) camber: the A10 to x = 0.95, the straight line of slope -0.505 through (1, 0) from the chord station x_b where
-    //     the circle starts (xi = 1 - |(1, -0.505)| (1 - x) there); between them fair blends (math/FairCurve.hpp, minimum
-    //     third-derivative energy) of the mean line y(x) (C3 at both ends: the surfaces are G2 at 0.95) and of the
-    //     thickness-plane coordinate xi(x) (C2 at both ends)
+    //     the circle starts (xi = 1 - |(1, -0.505)| (1 - x) there); between them two blends: the thickness-plane
+    //     coordinate xi(x), a fair graph (math/FairCurve.hpp, minimum second-derivative energy, C3 at both ends), and the
+    //     mean line y(x), the concave fair blend below (C3 onto the A10, G2 onto the straight line)
     const double q = std::hypot(1.0, HERRIG_TE_SLOPE);
     te_x_b_ = 1.0 - (1.0 - te_xi_t_) / q;
     if (!(te_x_b_ > HERRIG_LAST_STATION + 1e-3)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE circle reaches x = 0.95");
@@ -898,7 +917,7 @@ void Naca65Section::build_herrig_te_form()
     // sides with opposite signs: the mean line's concavity must exceed it, -y'' >= HERRIG_CONCAVITY_MARGIN |h_xx|, so that
     // neither surface turns its curvature, and stay below HERRIG_CURVATURE_CAP / h (regular offsets).  The mean-line
     // blend starts at the last table station x = 0.95; when no such concave blend exists there, it starts
-    // HERRIG_BLEND_STEP earlier, at most HERRIG_BLEND_STEPS times (Izzet's decision; the caller validates the stations).
+    // HERRIG_BLEND_STEP earlier, at most HERRIG_BLEND_STEPS times (Izzet's decision; the stations are checked monotone below).
     // One attempt from the start xm: 0 no concave blend, 1 a blend but a surface still turns its curvature, 2 both
     // surfaces convex at the floor points and quarter steps around them.  The floor model neglects the offset and
     // station terms of the surfaces' curvature, so the true curvature is checked and the floor raised where a surface
@@ -946,8 +965,8 @@ void Naca65Section::build_herrig_te_form()
     // HERRIG_BLEND_STEP), as long as the mean line at x = 0.95 stays within HERRIG_STATION_DEVIATION of the A10 (the
     // x = 0.95 ordinates stay where the published construction puts them).  When no start meets both, the latest start
     // with a concave blend within that deviation is kept, with its remaining inflections, and
-    // Naca65Metadata::te_blend_convex is false (check_quality reports them).
-    te_blend_convex_ = false;
+    // Naca65Metadata::te_blend_checks_convex is false (check_quality reports them).
+    te_blend_checks_convex_ = false;
     double fallback = -1.0;
     for (int step = 0; step <= HERRIG_BLEND_STEPS; ++step) {
         const double xm = HERRIG_LAST_STATION - HERRIG_BLEND_STEP * step;
@@ -955,18 +974,35 @@ void Naca65Section::build_herrig_te_form()
         if (res == 0) continue;
         if (step > 0 && std::abs(herrig_mean(HERRIG_LAST_STATION)[0] - a10(HERRIG_LAST_STATION, p_.cl0)[0]) > HERRIG_STATION_DEVIATION) break;
         if (res == 2) {
-            te_blend_convex_ = true;
+            te_blend_checks_convex_ = true;
             break;
         }
         if (fallback < 0.0) fallback = xm;
     }
-    if (!te_blend_convex_) {
+    if (!te_blend_checks_convex_) {
         if (fallback < 0.0 || attempt(fallback) == 0)
             throw std::invalid_argument("NACA 65 herrig_round_te: no concave TE mean-line blend meets the end conditions");
     }
     for (int i = 0; i <= 400; ++i) {
         const double x = HERRIG_LAST_STATION + (te_x_b_ - HERRIG_LAST_STATION) * i / 400.0;
         if (!(herrig_phi(x)[1] > 0.0)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE blend of the stations is not monotone");
+    }
+    // the report (metadata only, the geometry is built above): the checks of `attempt` stop at the last floor point, 1/48
+    // of the blend before the arc; this scan covers the whole blend (xm, x_b) and records, per side, where the surface's
+    // curvature does not have the tables' sign (SS convex, PS concave aft: both clockwise LE -> TE): the first and the
+    // last such scan station (chord stations, nominal frame; several patches are covered by one range) and the largest
+    // reversed curvature there (nominal frame, 1 / chord)
+    for (int k = 0; k < 2; ++k) {
+        te_rev_[k] = {0.0, 0.0, 0.0};
+        for (int i = 1; i < HERRIG_SIGN_SCAN; ++i) {
+            const double x = te_x_m_ + (te_x_b_ - te_x_m_) * i / HERRIG_SIGN_SCAN;
+            const auto P = surface(x, k == 0 ? 1.0 : -1.0);
+            const double sp = P[1].norm(), kap = cross2(P[1], P[2]) / (sp * sp * sp);
+            if (kap < 0.0) continue;
+            if (te_rev_[k][0] == 0.0) te_rev_[k][0] = x;
+            te_rev_[k][1] = x;
+            te_rev_[k][2] = std::max(te_rev_[k][2], kap);
+        }
     }
 }
 
@@ -1129,6 +1165,22 @@ Profile::CurveSample Naca65Section::sample_loop(int n_edge, int n_body) const
     c.s.assign(c.xy.size(), 0.0);
     for (std::size_t i = 1; i < c.xy.size(); ++i) c.s[i] = c.s[i - 1] + (c.xy[i] - c.xy[i - 1]).norm();
     return c;
+}
+
+std::string section_label(const Naca65Section& s)
+{
+    const auto& p = s.params();
+    std::string t = s.metadata().designation + " (" + to_string(p.variant);
+    if (p.variant == Variant::HerrigRoundTe) {
+        char b[96];
+        std::snprintf(b, sizeof(b), ", TE_r %.4g c_nom", p.te_radius);
+        t += b;
+        if (s.metadata().te_point_x != 1.0) {
+            std::snprintf(b, sizeof(b), ", TE point x = %.7f c_nom", s.metadata().te_point_x);
+            t += b;
+        }
+    }
+    return t + ")";
 }
 
 Profile::QualityReport check_quality(const Naca65Section& s, const Profile::QualityOptions& opt)

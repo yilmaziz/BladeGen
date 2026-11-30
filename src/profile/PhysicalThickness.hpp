@@ -43,17 +43,19 @@
 /// linearised point closest to the start, q = p0 + J+ (t - g(p) + J (p - p0)) (J+ the
 /// pseudo-inverse), damped by step halving on the target residual.  Once on target, a trial is
 /// accepted if it stays on target (every trial on the step to the linearised optimum lies closer to
-/// it, so the linearised phase objective decreases strictly; the true one can lose at most what the
-/// target tolerance allows, a few 1e-6 in the raw values); it stops when the change p - p0
-/// has no component (tol_null) along the null direction of the Jacobian at p, or when no such
-/// trial exists (then the message says how much is left).  A trial outside the solver's ranges
+/// it, so the linearised phase objective decreases strictly; the true raw distance is not checked
+/// and can rise by second-order, step-dependent amounts); it stops when the change p - p0
+/// has no component (tol_null) along the null direction of the Jacobian at p.  When no trial stays
+/// on target before that, the status is PolishStopped: targets met and checked, converged = true,
+/// but the change may not be the smallest (the message says how much step was left).  A trial outside the solver's ranges
 /// is rejected (never clamped).  The ranges of t_le and t_te are the solver's own (default
 /// [-0.10, 0.10]): the raw values are control-polygon values, and the geometry checks, not
 /// their slider ranges, decide whether a shape is valid.  A converged point is accepted only
 /// when the profile builds (its connectors), check_quality reports no Severity::Error (junction
 /// G2, self-intersection, orientation, normal thickness > 0 for xi in [0.03, 0.97], law > 0 at
-/// the PS stations, edge zones), the inscribed-circle thickness is > 0 at every interior camber
-/// point, and no locked station lies in a nose region.
+/// the PS stations, edge zones), the densely sampled closed loop (200 points per half connector,
+/// 800 per side, connector zones included) has no crossing, the inscribed-circle thickness is > 0
+/// at every interior camber point, and no locked station lies in a nose region.
 #pragma once
 
 #include "profile/Camber.hpp"
@@ -116,8 +118,9 @@ enum class PhysicalSolveStatus : int
     StartOutOfRange,   ///< a raw start value lies outside the solver's ranges
     BoundBlocked,      ///< a range blocks the step (blocked_param)
     IllConditioned,    ///< the Jacobian of the locked values is (numerically) singular
-    NoDescent,         ///< no damped step reduces the residual, ranges inactive
+    NoDescent,         ///< stall: no damped step reduces the residual, ranges inactive (not proven unreachable)
     IterationLimit,
+    PolishStopped,     ///< converged = true: targets met and checked, but the closest-point step could not finish
     GeometryRejected,  ///< converged, but the acceptance checks failed (geometry_errors)
     BuildFailed,       ///< the profile cannot be built near the iterate
 };
@@ -158,7 +161,8 @@ struct PhysicalSolveResult
 /// Jacobian of the targets, D the 3 x 4 Jacobian of the offsets, both by central differences),
 /// dd = -e + K+ (K e - r) with e = d - d(start), then dp = D+ dd + alpha n, n the null vector of
 /// D and alpha the closest-point coefficient.  Damped and range-checked as the three-target
-/// solve (on target: a trial that stays on target, as above);
+/// solve (on target: a trial must stay on target; the true PS change is not checked there and can
+/// rise by second-order, step-dependent amounts; PolishStopped as above);
 /// converged when on target and the full step is below tol_null.  t*_LE and t*_TE at
 /// target.x_le / x_te are measured only (achieved values; their stations are not targets).
 /// Refusal and acceptance checks as above.  Throws std::invalid_argument on stations outside

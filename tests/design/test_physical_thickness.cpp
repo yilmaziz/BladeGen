@@ -436,3 +436,40 @@ TEST_CASE("physical thickness: example edits on the Dunavant preset (iterations,
         CHECK(r.converged);
     }
 }
+
+TEST_CASE("physical thickness: the dense crossing check covers the connector zones", "[physical]")
+{
+    const auto p0 = preset();
+    auto has = [](const std::vector<std::string>& v, const char* c) { return std::find(v.begin(), v.end(), c) != v.end(); };
+    CHECK_FALSE(has(physical_geometry_errors(p0), "side_crossing_dense"));
+    auto crossed = p0;
+    crossed.thickness.t_te = -0.10;  // the PS crosses the SS ahead of the TE
+    CHECK(has(physical_geometry_errors(crossed), "side_crossing_dense"));
+    auto thin_te = p0;
+    thin_te.thickness.t_te = -0.02;  // negative raw t_te, a valid shape
+    CHECK(physical_geometry_errors(thin_te).empty());
+}
+
+TEST_CASE("physical thickness: a solver result with t_le < 0 and t_te < 0 survives a design file round trip", "[physical]")
+{
+    const auto p0 = preset();
+    auto t = measure_physical_thickness(p0, 0.10, 0.90);
+    t.x_max = 0.45;
+    const auto r = solve_physical_thickness_three(p0, t, all_but(2));  // the widened-range case of the null analysis
+    INFO(r.message);
+    REQUIRE(r.converged);
+    REQUIRE(r.params.thickness.t_le < 0.0);
+    REQUIRE(r.params.thickness.t_te < 0.0);
+    auto d = Design::BladeDesign::defaults();
+    d.layers[2] = Design::dunavant_naca65_12a10_layer();
+    d.layers[2].custom = r.params;
+    const std::string path = std::string(BLADEGEN_TEST_OUTPUT) + "/physical_negative_raw.json";
+    Design::write_design(d, path);
+    const auto e = Design::read_design(path);
+    CHECK(e.layers[2].custom.thickness.t_le == r.params.thickness.t_le);
+    CHECK(e.layers[2].custom.thickness.t_te == r.params.thickness.t_te);
+    CHECK(to_vector(e.layers[2].custom) == to_vector(r.params));
+    const auto m = measure_physical_thickness(e.layers[2].custom, 0.10, 0.90);
+    CHECK(m.t_max == r.achieved.t_max);
+    CHECK(m.x_max == r.achieved.x_max);
+}

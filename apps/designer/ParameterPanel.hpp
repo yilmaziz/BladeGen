@@ -55,6 +55,8 @@ public:
     void setFitStatus(const QString& t, bool running);
     /// A new geometry result: the Physical thickness fields show the achieved values again.
     void resultUpdated();
+    /// Physical-mode solves run so far (self-test).
+    [[nodiscard]] int physicalSolves() const { return physical_solves_; }
 
 signals:
     void designChanged();
@@ -108,12 +110,16 @@ private:
     [[nodiscard]] QString physicalUnavailable() const;  ///< why the Physical mode does not apply (empty: it does)
     void refreshPhysical();
     void solvePhysical();
+    void cancelPhysicalEdit();  ///< drop a pending (debounced or flagged) Physical edit
     bool physical_ = false;
+    bool solving_ = false;                   ///< re-entrancy guard of solvePhysical
+    std::array<bool, 2> edited_{};           ///< t*_max, x*_max edited by the user since the last refresh
     QComboBox* thick_mode_ = nullptr;
     QWidget* phys_box_ = nullptr;
     std::array<QDoubleSpinBox*, 4> phys_{};  ///< t*_max, x*_max (targets), t*_LE, t*_TE (achieved)
     std::array<double, 2> shown_{};          ///< the achieved t*_max, x*_max last shown
     QTimer* phys_timer_ = nullptr;           ///< debounce: an arrow step solves once after the last step
+    int physical_solves_ = 0;
     QDoubleSpinBox *x_le_ = nullptr, *x_te_ = nullptr;  ///< the stations of t*_LE, t*_TE (session only)
     QLabel* phys_status_ = nullptr;
     std::vector<Knob*> thick_knobs_;

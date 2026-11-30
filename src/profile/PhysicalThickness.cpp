@@ -87,7 +87,8 @@ std::string to_string(PhysicalSolveStatus s)
     case PhysicalSolveStatus::StartOutOfRange: return "start_out_of_range";
     case PhysicalSolveStatus::BoundBlocked: return "bound_blocked";
     case PhysicalSolveStatus::IllConditioned: return "ill_conditioned";
-    case PhysicalSolveStatus::NoDescent: return "no_descent";
+    case PhysicalSolveStatus::NoDescent: return "stall_no_descent";
+    case PhysicalSolveStatus::PolishStopped: return "targets_met_polish_stopped";
     case PhysicalSolveStatus::IterationLimit: return "iteration_limit";
     case PhysicalSolveStatus::GeometryRejected: return "geometry_rejected";
     case PhysicalSolveStatus::BuildFailed: return "build_failed";
@@ -156,6 +157,9 @@ std::vector<std::string> physical_geometry_errors(const ProfileParams& params, s
             if (warnings && is.severity == Severity::Warning && std::find(warnings->begin(), warnings->end(), is.code) == warnings->end())
                 warnings->push_back(is.code);
         }
+        // the PS must not cross the SS anywhere, the LE / TE connector zones included (check_quality's
+        // normal-thickness check skips xi < 0.03 and > 0.97, and the camber ramp is positive there)
+        if (count_self_intersections(prof.sample_loop(200, 800).xy) > 0) err.emplace_back("side_crossing_dense");
         const auto cam = camber_of(prof);
         for (std::size_t k = 1; k + 1 < cam.thickness.size(); ++k)
             if (!(cam.thickness[k] > 0.0)) {
@@ -294,7 +298,7 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
         out.best_residual = r;
     };
     record();
-    auto finish_converged = [&](const std::string& note) {
+    auto finish_converged = [&](const std::string& note, PhysicalSolveStatus st = PhysicalSolveStatus::Converged) {
         const auto cand = with_raw(start, p);
         if (const auto np = nose_problem(m); !np.empty()) return finish_refused(PhysicalSolveStatus::StationInNose, "at the solution " + np);
         if (opt.check_geometry) {
@@ -313,8 +317,8 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
         for (std::size_t k = 0; k < 3; ++k) out.offsets[k] = d(static_cast<Eigen::Index>(k));
         out.ps_change = (d - d0).norm();
         out.converged = true;
-        out.status = PhysicalSolveStatus::Converged;
-        out.message = "converged in " + std::to_string(out.iterations) + " iteration(s); |raw change| " + num((p - p0).norm()) +
+        out.status = st;
+        out.message = std::string(st == PhysicalSolveStatus::Converged ? "converged" : "targets met") + " in " + std::to_string(out.iterations) + " iteration(s); |raw change| " + num((p - p0).norm()) +
                       "; |PS offset change| " + num(out.ps_change) + note;
         if (!out.warnings.empty()) out.message += "; warnings: " + join(out.warnings);
         if (!out.new_warnings.empty()) out.message += " (new: " + join(out.new_warnings) + ")";
@@ -414,6 +418,10 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
             // change, then that null component) decreases strictly.  The trial must stay on
             // target; what the true objective can lose is bounded by the target tolerance
             // (|J+| tol, a few 1e-6 in the raw values), not by the step.
+            // The true objective (PS change, raw distance) is not checked on target: it can rise by
+            // second-order, step-dependent amounts (enforcing its non-increase to 1e-9 stalls the
+            // phase: a raw null move and the target corrections change d at second order).  The
+            // optimality of the result is tested (tests/design/test_physical_thickness.cpp).
             const bool ok = on_target ? merit(rt) <= 1.0 : merit(rt) < merit(r);
             if (ok) {
                 p = trial;
@@ -426,10 +434,15 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
             }
         }
         if (!accepted) {
-            if (on_target) return finish_converged("; the closest-point phase stopped with a step of " + num(out.null_left));
+            if (on_target)
+                return finish_converged("; NOT the smallest change: no trial of the closest-point step stays on target (step " + num(out.null_left) +
+                                            " left)",
+                                        PhysicalSolveStatus::PolishStopped);
             if (!blocked.empty()) return finish_refused(PhysicalSolveStatus::BoundBlocked, blocked + best_note());
             out.blocked_param.clear();
-            return finish_refused(PhysicalSolveStatus::NoDescent, "no damped step reduces the residual" + best_note());
+            return finish_refused(PhysicalSolveStatus::NoDescent,
+                                  "stalled: no damped step reduces the residual (ranges inactive; the maximum is only piecewise smooth)" +
+                                      best_note());
         }
     }
 }

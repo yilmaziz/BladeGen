@@ -532,6 +532,7 @@ void ParameterPanel::updateEnabled()
 
 void ParameterPanel::sync()
 {
+    cancelPhysicalEdit();
     syncing_ = true;
     const auto& m = s_.design.meridional;
     auto setWall = [](Wall& W, const Blade::WallPoints& p, Blade::WallLaw law) {
@@ -658,11 +659,13 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
     phys_timer_->setInterval(350);
     connect(phys_timer_, &QTimer::timeout, this, [this] { solvePhysical(); });
     for (std::size_t k = 0; k < 2; ++k) {
-        connect(phys_[k], &QDoubleSpinBox::valueChanged, this, [this] {
-            if (!syncing_) phys_timer_->start();
+        connect(phys_[k], &QDoubleSpinBox::valueChanged, this, [this, k] {
+            if (syncing_) return;
+            edited_[k] = true;  // a user edit since the last refresh: only this may solve
+            phys_timer_->start();
         });
         connect(phys_[k], &QDoubleSpinBox::editingFinished, this, [this] {
-            if (syncing_) return;
+            if (syncing_ || solving_) return;  // the clearFocus() of a running solve emits it again
             phys_timer_->stop();
             solvePhysical();
         });
@@ -698,6 +701,7 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
 
 void ParameterPanel::setPhysicalMode(bool on)
 {
+    cancelPhysicalEdit();
     physical_ = on;
     phys_box_->setVisible(on);
     // Physical: the six raw knobs (the two exponents among them) are shown read-only and follow the solve
@@ -737,8 +741,13 @@ void ParameterPanel::refreshPhysical()
         const auto m = Profile::measure_physical_thickness(layer().custom, x_le_->value(), x_te_->value());
         const std::array<double, 4> v = {m.t_max, m.x_max, m.t_le, m.t_te};
         for (std::size_t k = 0; k < 4; ++k) {
-            // a target field being edited (focus, or an arrow step waiting for its commit) keeps its text
-            if (k < 2 && (phys_timer_->isActive() || phys_[k]->hasFocus())) continue;
+            // a target field with an uncommitted edit keeps it: a step waiting for its debounce, or
+            // text typed but not yet entered (an unedited field with focus is refreshed)
+            if (k < 2) {
+                auto* sb = phys_[k];
+                const bool typing = sb->hasFocus() && sb->value() != sb->minimum() && sb->cleanText() != sb->textFromValue(sb->value());
+                if (edited_[k] || typing) continue;
+            }
             const QSignalBlocker b(phys_[k]);
             phys_[k]->setValue(v[k]);
         }
@@ -758,11 +767,33 @@ void ParameterPanel::refreshPhysical()
 
 void ParameterPanel::resultUpdated() { refreshPhysical(); }
 
+void ParameterPanel::cancelPhysicalEdit()
+{
+    if (phys_timer_) phys_timer_->stop();
+    edited_ = {false, false};
+}
+
 void ParameterPanel::solvePhysical()
 {
-    if (!physical_ || !physicalUnavailable().isEmpty()) return;
-    // only a changed target solves (a focus-out without an edit, or the debounce after Enter, does not)
-    if (phys_[0]->value() == shown_[0] && phys_[1]->value() == shown_[1]) return;
+    if (solving_ || !physical_ || !physicalUnavailable().isEmpty()) return;
+    // only a user edit since the last refresh solves, and only when it changed a target (a focus-out
+    // without an edit, a stale field after a drag, or the debounce after Enter do not)
+    if (!edited_[0] && !edited_[1]) return;
+    if (phys_[0]->value() == shown_[0] && phys_[1]->value() == shown_[1]) {
+        edited_ = {false, false};
+        return;
+    }
+    struct Guard  // no re-entry while solving (clearFocus() below emits editingFinished)
+    {
+        bool& b;
+        explicit Guard(bool& x) : b(x) { b = true; }
+        ~Guard() { b = false; }
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+    } guard(solving_);
+    phys_timer_->stop();
+    edited_ = {false, false};
+    ++physical_solves_;
     auto& l = layer();
     Profile::PhysicalThickness t;
     t.t_max = phys_[0]->value();
@@ -789,7 +820,8 @@ void ParameterPanel::solvePhysical()
     }
     l.custom = r.params;
     QString msg = QString::fromStdString(r.message) + QString(" (%1 ms)").arg(clock.elapsed());
-    phys_status_->setText(QString("<span style='color:%1'>%2</span>").arg(r.new_warnings.empty() ? "#1e8449" : "#b9770e", msg));
+    const bool plain = r.new_warnings.empty() && r.status == Profile::PhysicalSolveStatus::Converged;
+    phys_status_->setText(QString("<span style='color:%1'>%2</span>").arg(plain ? "#1e8449" : "#b9770e", msg));
     {
         const bool was = syncing_;
         syncing_ = true;

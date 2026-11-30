@@ -235,7 +235,8 @@ TEST_CASE("physical thickness analysis: sweep over targets for every lock set", 
                 }
                 case PhysicalSolveStatus::IllConditioned: c = "conditioning"; break;
                 case PhysicalSolveStatus::NoDescent:
-                case PhysicalSolveStatus::IterationLimit: c = r.sigma_min < 1e-3 ? "conditioning" : "unreachable"; break;
+                case PhysicalSolveStatus::IterationLimit: c = r.sigma_min < 1e-3 ? "conditioning" : "stall"; break;
+                case PhysicalSolveStatus::PolishStopped: c = "ok-polish-stopped"; break;
                 default: c = to_string(r.status);
                 }
                 if (r.converged) {
@@ -276,7 +277,8 @@ std::string classify(const PhysicalSolveResult& r)
     }
     case PhysicalSolveStatus::IllConditioned: return "conditioning";
     case PhysicalSolveStatus::NoDescent:
-    case PhysicalSolveStatus::IterationLimit: return r.sigma_min < 1e-3 ? "conditioning" : "unreachable";
+    case PhysicalSolveStatus::IterationLimit: return r.sigma_min < 1e-3 ? "conditioning" : "stall";
+    case PhysicalSolveStatus::PolishStopped: return "ok-polish-stopped";
     default: return to_string(r.status);
     }
 }
@@ -290,7 +292,8 @@ char glyph(const std::string& c)
     if (c.rfind("bound:mprime", 0) == 0) return 'P';
     if (c.rfind("geom:", 0) == 0) return 'G';
     if (c == "conditioning") return 'C';
-    if (c == "unreachable") return 'U';
+    if (c == "stall") return 'S';
+    if (c == "ok-polish-stopped") return 'p';
     return '?';
 }
 
@@ -329,7 +332,7 @@ TEST_CASE("physical thickness analysis: t*_max x x*_max grid, two targets agains
                 if (r.converged) max_it = std::max(max_it, r.iterations);
                 const auto c = classify(r);
                 ++cls[c];
-                if (c == "unreachable" || c == "conditioning")
+                if (c == "stall" || c == "conditioning")
                     notes.push_back("   (" + std::to_string(tt).substr(0, 5) + ", " + std::to_string(xx).substr(0, 5) + ") " + to_string(r.status) + ", " +
                                     std::to_string(r.iterations) + " it, sigma_min " + std::to_string(r.sigma_min) + ": " + r.message);
                 row += glyph(c);
@@ -349,7 +352,7 @@ TEST_CASE("physical thickness analysis: t*_max x x*_max grid, two targets agains
         }
         for (const auto& nt : notes) std::printf("%s\n", nt.c_str());
     }
-    std::printf("legend: o converged, E/L/M/P range of t_te/t_le/t_max/mprime_max, G geometry check, C conditioning, U unreachable\n");
+    std::printf("legend: o converged, E/L/M/P range of t_te/t_le/t_max/mprime_max, G geometry check, C conditioning, S stall (no descent, ranges inactive, not proven unreachable), p targets met but polish stopped\n");
     std::printf("preset: t*_max %.4f, x*_max %.4f\n", base.t_max, base.x_max);
 }
 
@@ -370,5 +373,23 @@ TEST_CASE("physical thickness analysis: PS-change scan along the two-target fami
             const auto alt = solve_physical_thickness_three(p0, t3, all_but(3));
             std::printf("   t*_LE %+.4f: %s ps_change %.9f (diff %+.3e)\n", 2e-4 * i, alt.converged ? "ok" : "--", alt.ps_change, alt.ps_change - res.ps_change);
         }
+    }
+}
+
+TEST_CASE("physical thickness analysis: geometry checks of negative raw edge values", "[.crossprobe]")
+{
+    const auto p0 = preset();
+    for (const auto& [tle, tte] : std::vector<std::pair<double, double>>{{0.0366, -0.02}, {0.0366, -0.05}, {0.0366, -0.10}, {-0.05, 0.0039},
+                                                                         {-0.10, 0.0039}, {-0.10, -0.10}}) {
+        auto q = p0;
+        q.thickness.t_le = tle;
+        q.thickness.t_te = tte;
+        std::vector<std::string> w;
+        const auto e = physical_geometry_errors(q, &w);
+        std::printf("t_le %+.4f t_te %+.4f:", tle, tte);
+        for (const auto& x : e) std::printf(" %s", x.c_str());
+        std::printf(" | warnings");
+        for (const auto& x : w) std::printf(" %s", x.c_str());
+        std::printf("\n");
     }
 }

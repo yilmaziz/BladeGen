@@ -353,9 +353,11 @@ int main(int argc, char** argv)
             }
             w.gridLayout(6);
         }
-        // the Thickness tab's Physical mode, driven through the real widgets (offscreen): an edit
-        // committed with Enter solves, an arrow step solves once after its debounce, a refused edit
-        // keeps the parameters, a control-point drag never solves, Control points is unchanged
+        // the Thickness tab's Physical mode, driven through the real widgets: an edit committed with
+        // Enter (the field really focused) solves once and keeps its status, an arrow step solves
+        // once after its debounce, a refused edit keeps the parameters, a focused but unedited field
+        // never solves toward a stale value after a drag, a layer switch inside the debounce does
+        // not solve, a control-point drag never solves, Control points is unchanged
         {
             auto& des = w.session().design;
             const int k = w.session().active_layer;
@@ -381,7 +383,9 @@ int main(int argc, char** argv)
             w.settle();
             auto& lay = des.layers[static_cast<std::size_t>(k)];
             auto measure = [&] { return BladeGen::Profile::measure_physical_thickness(lay.custom, 0.10, 0.90); };
-            auto commit = [&](QDoubleSpinBox* sb, double value) {  // type the value and press Enter
+            int changes = 0;
+            const auto counter = QObject::connect(panel, &Designer::ParameterPanel::designChanged, [&changes] { ++changes; });
+            auto type_enter = [&](QDoubleSpinBox* sb, double value) {  // type the value and press Enter
                 auto* le = sb->findChild<QLineEdit*>();
                 le->selectAll();
                 le->setText(QString::number(value, 'f', 6));
@@ -394,6 +398,14 @@ int main(int argc, char** argv)
                 t.start();
                 while (t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
             };
+            auto focus = [&](QWidget* x) {
+                w.activateWindow();
+                w.raise();
+                QApplication::processEvents();
+                x->setFocus(Qt::OtherFocusReason);
+                QApplication::processEvents();
+                return x->hasFocus();
+            };
             tmode->setCurrentIndex(1);
             QApplication::processEvents();
             const auto m0 = measure();
@@ -402,20 +414,32 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "self-test: the Physical fields do not show the achieved values (%g vs %g)\n", f_t->value(), m0.t_max);
                 return 25;
             }
-            // 1. Enter on t*_max
-            commit(f_t, 0.095);
+            // 1. Enter on a focused t*_max: one solve, the library's message (iterations, warnings) kept
+            const bool focused = focus(f_t);
+            BladeGen::Profile::PhysicalThickness t1 = m0;
+            t1.t_max = 0.095;
+            t1.x_max = std::round(m0.x_max * 1e5) / 1e5;  // what the x*_max field holds
+            const auto expect = BladeGen::Profile::solve_physical_thickness(lay.custom, t1);
+            const int solves0 = panel->physicalSolves(), changes0 = changes;
+            type_enter(f_t, 0.095);
             const auto m1 = measure();
             const auto th1 = lay.custom.thickness;
             if (th1.t_max == th0.t_max || std::abs(m1.t_max - 0.095) > 1e-6 || std::abs(m1.x_max - m0.x_max) > 1e-4 ||
-                std::abs(f_t->value() - m1.t_max) > 1e-6 || !status->text().contains("converged")) {
-                std::fprintf(stderr, "self-test: the Physical edit t*_max = 0.095 did not solve (t*_max %g, x*_max %g; %s)\n", m1.t_max, m1.x_max,
-                             qPrintable(status->text()));
+                std::abs(f_t->value() - m1.t_max) > 1e-6 || !status->text().contains(QString::fromStdString(expect.message)) ||
+                panel->physicalSolves() != solves0 + 1 || changes != changes0 + 1) {
+                std::fprintf(stderr,
+                             "self-test: the Physical edit t*_max = 0.095 (field %s) did not solve exactly once with the library's result "
+                             "(%d solves, %d changes; t*_max %g; status %s; expected %s)\n",
+                             focused ? "focused" : "NOT focused", panel->physicalSolves() - solves0, changes - changes0, m1.t_max,
+                             qPrintable(status->text()), expect.message.c_str());
                 return 26;
             }
+            if (!focused) std::printf("self-test: note: the window could not take focus here; the focus steps ran unfocused\n");
             w.submit();
             w.settle();
             // 2. two arrow steps on x*_max: one solve after the debounce, to x*_max + 2 steps
             const double x_target = std::round((f_x->value() + 2.0 * f_x->singleStep()) * 1e5) / 1e5;
+            const int solves1 = panel->physicalSolves();
             for (int i = 0; i < 2; ++i) {
                 QKeyEvent ev(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
                 QApplication::sendEvent(f_x, &ev);
@@ -427,40 +451,83 @@ int main(int argc, char** argv)
             }
             wait(900);
             const auto m2 = measure();
-            if (std::abs(m2.x_max - x_target) > 1e-4 || std::abs(m2.t_max - 0.095) > 1e-6) {
-                std::fprintf(stderr, "self-test: the arrow steps did not solve to x*_max %g (got %g; %s)\n", x_target, m2.x_max, qPrintable(status->text()));
+            if (std::abs(m2.x_max - x_target) > 1e-4 || std::abs(m2.t_max - 0.095) > 1e-6 || panel->physicalSolves() != solves1 + 1) {
+                std::fprintf(stderr, "self-test: the arrow steps did not solve once to x*_max %g (got %g, %d solves; %s)\n", x_target, m2.x_max,
+                             panel->physicalSolves() - solves1, qPrintable(status->text()));
                 return 28;
             }
             w.submit();
             w.settle();
-            // 3. a refused edit keeps the parameters
+            // 3. a refused edit (focused field) keeps the parameters and its message, one attempt
             const auto before_refusal = BladeGen::Profile::to_vector(lay.custom);
-            commit(f_t, 0.5);
+            (void)focus(f_t);
+            const int solves2 = panel->physicalSolves(), changes2 = changes;
+            type_enter(f_t, 0.5);
             if (BladeGen::Profile::to_vector(lay.custom) != before_refusal || !status->text().contains("refused") ||
-                std::abs(f_t->value() - m2.t_max) > 1e-6) {
-                std::fprintf(stderr, "self-test: the unreachable edit t*_max = 0.5 changed the profile or was not reported (%s)\n",
-                             qPrintable(status->text()));
+                std::abs(f_t->value() - m2.t_max) > 1e-6 || panel->physicalSolves() != solves2 + 1 || changes != changes2) {
+                std::fprintf(stderr, "self-test: the unreachable edit t*_max = 0.5 changed the profile, ran %d times or was not reported (%s)\n",
+                             panel->physicalSolves() - solves2, qPrintable(status->text()));
                 return 29;
             }
-            // 4. a control-point drag in Physical mode moves the SS only and never solves
+            // 4. a focused, unedited t*_max during a control-point drag follows the drag; its
+            //    focus-out does not solve toward the old value; the drag never solves
+            (void)focus(f_t);
             const auto th_drag = lay.custom.thickness;
             const QString st_drag = status->text();
+            const int solves3 = panel->physicalSolves(), changes3 = changes;
             v->layer = k;
             v->setContent(Designer::Content::ProfileSection);
             v->simulateDrag(Designer::ContentView::kSsHandle + 2, QPointF(lay.custom.ss.ctrl2_mprime + 0.01, lay.custom.ss.ctrl2_theta));
             w.submit();
             w.settle();
+            const auto md = measure();
+            f_t->clearFocus();
+            QApplication::processEvents();
             if (lay.custom.thickness.t_max != th_drag.t_max || lay.custom.thickness.mprime_max != th_drag.mprime_max ||
-                lay.custom.thickness.t_le != th_drag.t_le || lay.custom.thickness.t_te != th_drag.t_te || status->text() != st_drag) {
-                std::fprintf(stderr, "self-test: a control-point drag in Physical mode changed the thickness parameters or solved\n");
+                lay.custom.thickness.t_le != th_drag.t_le || lay.custom.thickness.t_te != th_drag.t_te || status->text() != st_drag ||
+                panel->physicalSolves() != solves3 || changes != changes3) {
+                std::fprintf(stderr, "self-test: a drag with a focused Physical field changed the thickness parameters or solved (%d solves)\n",
+                             panel->physicalSolves() - solves3);
                 return 30;
             }
-            if (std::abs(f_t->value() - measure().t_max) > 1e-6) {
-                std::fprintf(stderr, "self-test: the Physical fields did not follow the drag\n");
+            if (std::abs(f_t->value() - md.t_max) > 1e-6) {
+                std::fprintf(stderr, "self-test: the Physical fields did not follow the drag (%g vs %g)\n", f_t->value(), md.t_max);
                 return 31;
             }
-            // 5. Control points: the six knobs editable again and showing the raw values
+            // 5. an arrow step and a layer switch inside the debounce: no solve, on either layer
+            {
+                QPushButton* other = nullptr;
+                const int ko = k > 0 ? k - 1 : k + 1;
+                for (auto* b : w.findChildren<QPushButton*>())
+                    if (b->isCheckable() && b->text() == QString::fromStdString(des.layers[static_cast<std::size_t>(ko)].name)) other = b;
+                QPushButton* back = nullptr;
+                for (auto* b : w.findChildren<QPushButton*>())
+                    if (b->isCheckable() && b->text() == QString::fromStdString(lay.name)) back = b;
+                if (!other || !back) {
+                    std::fprintf(stderr, "self-test: the layer buttons were not found\n");
+                    return 34;
+                }
+                const auto here = BladeGen::Profile::to_vector(lay.custom);
+                const auto there = BladeGen::Profile::to_vector(des.layers[static_cast<std::size_t>(ko)].custom);
+                const int solves4 = panel->physicalSolves();
+                QKeyEvent ev(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+                QApplication::sendEvent(f_x, &ev);
+                QApplication::processEvents();
+                other->click();
+                wait(900);
+                if (panel->physicalSolves() != solves4 || BladeGen::Profile::to_vector(lay.custom) != here ||
+                    BladeGen::Profile::to_vector(des.layers[static_cast<std::size_t>(ko)].custom) != there) {
+                    std::fprintf(stderr, "self-test: a layer switch inside the debounce solved (%d solves)\n", panel->physicalSolves() - solves4);
+                    return 35;
+                }
+                back->click();
+                QApplication::processEvents();
+            }
+            // 6. Control points: the six knobs editable again and showing the raw values, negative ones too
             tmode->setCurrentIndex(0);
+            lay.custom.thickness.t_le = -0.0099;
+            lay.custom.thickness.t_te = -0.0006;
+            panel->sync();
             QApplication::processEvents();
             int knobs = 0;
             for (auto* lab : w.findChildren<QLabel*>()) {
@@ -479,8 +546,10 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "self-test: Control points: %d thickness knobs found\n", knobs);
                 return 33;
             }
-            std::printf("self-test: Physical thickness mode: Enter edit, debounced arrow steps, refusal, drag and Control points OK "
-                        "(t*_max %.6f at x*_max %.5f)\n", measure().t_max, measure().x_max);
+            QObject::disconnect(counter);
+            std::printf("self-test: Physical thickness mode: focused Enter edit (one solve, status kept), debounced arrow steps, refusal, "
+                        "stale-focus drag, layer switch in the debounce, Control points with negative raw values OK%s\n",
+                        focused ? "" : " (focus not available: unfocused)");
             des.layers[static_cast<std::size_t>(k)] = saved;
             panel->sync();
             v->setContent(Designer::Content::BladeToBlade);

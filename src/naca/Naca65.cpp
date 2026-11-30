@@ -75,7 +75,53 @@ constexpr std::array<double, 25> HERRIG_TER2_PCT = {0.0,   0.752, 0.890, 1.124, 
 const std::vector<double> HERRIG_TABLE_I_X_PCT = {};
 const std::vector<double> HERRIG_TABLE_I_Y_PCT = {};
 constexpr double HERRIG_LE_RADIUS = 0.00666;  // L.E. radius / c: RM L51J16 Tables VI, VII; TN 3937 Table II
-constexpr double HERRIG_LINE_FROM = 0.95;     // beyond the last station: the column's straight line continued
+constexpr double HERRIG_LAST_STATION = 0.95;  // the last station of Table V before the TE (x = 100 % is on the TE circle)
+constexpr double HERRIG_TE_SLOPE = -0.505;     // "slope of radius through T.E." (RM L51J16 Tables VI, VII)
+constexpr double HERRIG_TANGENT_FROM = 0.6;    // the forward tangency of the TE line is searched on [0.6, 0.95]
+
+/// The Hermite polynomial p of degree 2 m - 1 on [a, b] with its value and m - 1 derivatives given at both
+/// ends (f0, f1: m values each): coefficients in t = (x - a) / (b - a), from the 2 m x 2 m linear system.
+std::vector<double> hermite_poly(double a, double b, const std::vector<double>& f0, const std::vector<double>& f1)
+{
+    const auto m = static_cast<int>(f0.size());
+    if (m < 1 || f1.size() != f0.size()) throw std::invalid_argument("hermite_poly: matching end conditions required");
+    const int n = 2 * m;
+    const double H = b - a;
+    Eigen::MatrixXd A = Eigen::MatrixXd::Zero(n, n);
+    Eigen::VectorXd rhs(n);
+    for (int d = 0; d < m; ++d) {
+        double scale = 1.0;
+        for (int i = 0; i < d; ++i) scale *= H;
+        for (int k = d; k < n; ++k) {
+            double c = 1.0;  // k (k - 1) ... (k - d + 1)
+            for (int i = 0; i < d; ++i) c *= static_cast<double>(k - i);
+            A(d, k) = k == d ? c : 0.0;   // t = 0
+            A(m + d, k) = c;              // t = 1
+        }
+        rhs(d) = f0[static_cast<std::size_t>(d)] * scale;
+        rhs(m + d) = f1[static_cast<std::size_t>(d)] * scale;
+    }
+    const Eigen::VectorXd c = A.fullPivLu().solve(rhs);
+    return std::vector<double>(c.data(), c.data() + n);
+}
+/// The value and the first three derivatives (in x) of hermite_poly coefficients c on [a, b] at x.
+std::array<double, 4> hermite_eval(const std::vector<double>& c, double a, double b, double x)
+{
+    const double H = b - a, t = (x - a) / H;
+    std::array<double, 4> out{0.0, 0.0, 0.0, 0.0};
+    double hd = 1.0;
+    for (std::size_t d = 0; d < 4; ++d) {
+        double sum = 0.0;
+        for (std::size_t k = d; k < c.size(); ++k) {
+            double f = 1.0;
+            for (std::size_t i = 0; i < d; ++i) f *= static_cast<double>(k - i);
+            sum += c[k] * f * std::pow(t, static_cast<double>(k - d));
+        }
+        out[d] = sum / hd;
+        hd *= H;
+    }
+    return out;
+}
 
 double smoothstep5(double t)
 {
@@ -397,7 +443,7 @@ double Naca65Section::arc_station_raw(double x) const
 
 double Naca65Section::station(double x) const
 {
-    if (herrig()) return std::clamp(x, 0.0, 1.0);  // the chord stations of the NACA ordinate construction
+    if (herrig()) return herrig_phi(std::clamp(x, 0.0, 1.0))[0];  // the thickness-plane coordinate of chord station x
     const double s = arc_station_raw(x) + end_piece_ * std::min(x / XI_MIN, 1.0) + end_piece_ * std::max((x - 1.0) / XI_MIN + 1.0, 0.0);
     return std::clamp(s / S_, 0.0, 1.0);
 }
@@ -406,13 +452,17 @@ double Naca65Section::x_of_station(double sig) const
 {
     if (sig <= 0.0) return 0.0;
     if (sig >= 1.0) return 1.0;
-    if (herrig()) return sig;
+    if (herrig()) {
+        if (sig <= HERRIG_LAST_STATION) return sig;
+        return Math::brent_root([&](double q) { return herrig_phi(q)[0] - sig; }, HERRIG_LAST_STATION, 1.0, 1e-15);
+    }
     return Math::brent_root([&](double q) { return station(q) - sig; }, 0.0, 1.0, 1e-15);
 }
 
 Vec2 Naca65Section::camber_point(double x) const
 {
     if (x <= 0.0 || x >= 1.0) return {std::clamp(x, 0.0, 1.0), 0.0};
+    if (herrig()) return {x, herrig_mean(x)[0]};
     return {x, a10(x, p_.cl0)[0]};
 }
 
@@ -439,8 +489,27 @@ std::array<double, 3> table_half3(const Math::BSpline<1>& H, double scale, doubl
 std::array<double, 3> Naca65Section::herrig_half3(double x) const
 {
     x = std::clamp(x, 0.0, 1.0);
-    if (x > HERRIG_LINE_FROM) return {h95_[0] + h95_[1] * (x - HERRIG_LINE_FROM), h95_[1], 0.0};
-    return table_half3(H_, 1.0, x);
+    if (x <= te_xi_a_) return table_half3(H_, 1.0, x);
+    if (x <= te_xi_t_) return {te_h_a_ + te_s_l_ * (x - te_xi_a_), te_s_l_, 0.0};
+    // the TE circle of the thickness plane, centre (1 - r, 0): h = sqrt(r^2 - (x - 1 + r)^2)
+    const double r = p_.te_radius, u = std::min(x - (1.0 - r), r * (1.0 - 1e-12)), h = std::sqrt(r * r - u * u);
+    return {h, -u / h, -r * r / (h * h * h)};
+}
+
+std::array<double, 4> Naca65Section::herrig_mean(double x) const
+{
+    if (x <= HERRIG_LAST_STATION) return a10(x, p_.cl0);
+    if (x >= te_x_b_) return {HERRIG_TE_SLOPE * (x - 1.0), HERRIG_TE_SLOPE, 0.0, 0.0};
+    return hermite_eval(mean_c_, HERRIG_LAST_STATION, te_x_b_, x);
+}
+
+std::array<double, 3> Naca65Section::herrig_phi(double x) const
+{
+    if (x <= HERRIG_LAST_STATION) return {x, 1.0, 0.0};
+    const double q = std::hypot(1.0, HERRIG_TE_SLOPE);
+    if (x >= te_x_b_) return {1.0 - q * (1.0 - x), q, 0.0};
+    const auto e = hermite_eval(phi_c_, HERRIG_LAST_STATION, te_x_b_, x);
+    return {e[0], e[1], e[2]};
 }
 
 double Naca65Section::half_thickness(double sig) const
@@ -458,16 +527,17 @@ double Naca65Section::half_thickness(double sig) const
 std::array<Vec2, 3> Naca65Section::surface(double x, double side) const
 {
     if (!(x > 0.0 && x < 1.0)) throw std::invalid_argument("Naca65Section::surface: x must lie in (0, 1)");
-    const auto c = a10(x, p_.cl0);
+    const bool hr = herrig();
+    const auto c = hr ? herrig_mean(x) : a10(x, p_.cl0);
     const double y1 = c[1], y2 = c[2], y3 = c[3];
     const double q = 1.0 + y1 * y1, sq = std::sqrt(q);
     const double phi = std::atan(y1), ph1 = y2 / q, ph2 = (y3 * q - 2.0 * y1 * y2 * y2) / (q * q);
     const Vec2 n(-std::sin(phi), std::cos(phi)), tdir(std::cos(phi), std::sin(phi));
     const Vec2 n1 = -ph1 * tdir;
     const Vec2 n2 = -ph2 * tdir - ph1 * ph1 * n;
-    const double sig = station(x);
-    const bool hr = herrig();
-    const double s1 = hr ? 1.0 : sq / S_, s2 = hr ? 0.0 : y1 * y2 / (sq * S_);
+    const auto ph = hr ? herrig_phi(x) : std::array<double, 3>{0.0, 0.0, 0.0};
+    const double sig = hr ? ph[0] : station(x);
+    const double s1 = hr ? ph[1] : sq / S_, s2 = hr ? ph[2] : y1 * y2 / (sq * S_);
     // h(sigma) and its derivatives, Kovach taper and blend included
     const double scale = p_.t_max_over_c / TABLE_T_MAX;
     auto h3 = hr ? herrig_half3(sig) : table_half3(H_, scale, sig);
@@ -511,9 +581,7 @@ void Naca65Section::build()
         cons.push_back({z.back(), 3, Math::Vec<1>(0.0)});
         cons.push_back({z.back(), 0, Math::Vec<1>(col.back() / 100.0)});
         H_ = Math::solve_bspline<1>(5, U, cons);
-        const auto e = table_half3(H_, 1.0, HERRIG_LINE_FROM);
-        h95_[0] = e[0];
-        h95_[1] = e[1];
+        build_herrig_te_form();
     } else {
         // thickness law: quintic in z = sqrt(station), h''' = h'''' = 0 at both ends
         std::vector<double> z(26), U;
@@ -590,6 +658,9 @@ void Naca65Section::build()
         meta_.te_radius = te_r_ * f;
         meta_.te_center = te_c_ * f;
         meta_.te_point_x = te_x_;
+        meta_.te_line_xi = te_xi_a_;
+        meta_.te_circle_xi = te_xi_t_;
+        meta_.te_circle_x = te_x_b_;
     }
 }
 
@@ -657,44 +728,64 @@ void Naca65Section::build_le(int k)
     meta_.le_anchor_angle_deg[k] = Math::rad2deg(fair->anchor_angle);
 }
 
+void Naca65Section::build_herrig_te_form()
+{
+    // (1) thickness plane: the line tangent to the Table V spline (forward, the last tangency on [0.6, 0.95]) and to
+    //     the TE circle of radius r centred at (1 - r, 0): f(xi) = dist(centre, tangent line at xi) - r = 0
+    const double r = p_.te_radius, cx = 1.0 - r;
+    auto f = [&](double xi) {
+        const auto h = table_half3(H_, 1.0, xi);
+        return (h[0] + h[1] * (cx - xi)) / std::sqrt(1.0 + h[1] * h[1]) - r;
+    };
+    const int n = 700;
+    double hi = HERRIG_LAST_STATION, fhi = f(hi), lo = hi;
+    bool found = std::abs(fhi) == 0.0;
+    for (int i = 1; i <= n && !found; ++i) {
+        lo = HERRIG_LAST_STATION - (HERRIG_LAST_STATION - HERRIG_TANGENT_FROM) * i / n;
+        const double flo = f(lo);
+        if ((flo < 0.0) != (fhi < 0.0)) found = true;
+        else { hi = lo; fhi = flo; }
+    }
+    if (!found) throw std::invalid_argument("NACA 65 herrig_round_te: no line tangent to the Table V thickness and the TE circle");
+    te_xi_a_ = fhi == 0.0 ? hi : Math::brent_root(f, lo, hi, 1e-15);
+    const auto ha = table_half3(H_, 1.0, te_xi_a_);
+    te_h_a_ = ha[0];
+    te_s_l_ = ha[1];
+    const double w = std::sqrt(1.0 + te_s_l_ * te_s_l_);
+    te_xi_t_ = cx - r * te_s_l_ / w;  // centre + r (-s, 1) / w
+    te_h_t_ = r / w;
+    // (2) camber: the A10 to x = 0.95, the straight line of slope -0.505 through (1, 0) from the chord station x_b where
+    //     the circle starts; between them the quintic Hermite (C2 at both ends) of the mean line y(x) and of the
+    //     thickness-plane coordinate xi(x) (xi = x up to 0.95, arc length from the TE on the straight line)
+    const double q = std::hypot(1.0, HERRIG_TE_SLOPE);
+    te_x_b_ = 1.0 - (1.0 - te_xi_t_) / q;
+    if (!(te_x_b_ > HERRIG_LAST_STATION + 1e-3)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE circle reaches x = 0.95");
+    const auto m0 = a10(HERRIG_LAST_STATION, p_.cl0);
+    mean_c_ = hermite_poly(HERRIG_LAST_STATION, te_x_b_, {m0[0], m0[1], m0[2], m0[3]}, {HERRIG_TE_SLOPE * (te_x_b_ - 1.0), HERRIG_TE_SLOPE, 0.0, 0.0});
+    phi_c_ = hermite_poly(HERRIG_LAST_STATION, te_x_b_, {HERRIG_LAST_STATION, 1.0, 0.0}, {te_xi_t_, q, 0.0});
+    for (int i = 0; i <= 400; ++i) {
+        const double x = HERRIG_LAST_STATION + (te_x_b_ - HERRIG_LAST_STATION) * i / 400.0;
+        if (!(herrig_phi(x)[1] > 0.0)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE blend of the stations is not monotone");
+    }
+}
+
 void Naca65Section::build_te()
 {
     const Vec2 te(1.0, 0.0);
     if (herrig()) {
-        // the circle of radius r tangent to both surfaces: centre S - r N on each side (N outward unit normal)
+        // the thickness form's circle laid on the straight mean line: centre (1, 0) - r d, d the unit TE direction
+        // (1, slope) / |(1, slope)|; the tangency points are the images of the thickness-plane tangency (xi_t, +-h_t)
         const double r = p_.te_radius;
-        auto centre = [&](double x, double side) {
-            const auto P = surface(x, side);
-            const Vec2 t = Math::unit<2>(Vec2(P[1]));
-            const Vec2 n = side * left_normal(t);  // SS: left of LE -> TE; PS: right
-            return Vec2(P[0] - r * n);
-        };
-        double xs = 1.0 - r, xp = 1.0 - r;
-        Vec2 F = centre(xs, 1.0) - centre(xp, -1.0);
-        for (int it = 0; it < 60 && F.norm() > 1e-15; ++it) {
-            const double h = 1e-7;
-            const Vec2 js = (centre(xs + h, 1.0) - centre(xs - h, 1.0)) / (2.0 * h);
-            const Vec2 jp = -(centre(xp + h, -1.0) - centre(xp - h, -1.0)) / (2.0 * h);
-            Eigen::Matrix2d J;
-            J << js.x(), jp.x(), js.y(), jp.y();
-            const Eigen::Vector2d d = J.colPivHouseholderQr().solve(-Eigen::Vector2d(F.x(), F.y()));
-            xs = std::clamp(xs + d(0), 0.5, 1.0 - 1e-6);
-            xp = std::clamp(xp + d(1), 0.5, 1.0 - 1e-6);
-            F = centre(xs, 1.0) - centre(xp, -1.0);
-        }
-        if (!(F.norm() <= 1e-12)) throw std::invalid_argument("NACA 65 herrig_round_te: no TE circle tangent to both surfaces");
-        te_c_ = centre(xs, 1.0);
+        const Vec2 d = Vec2(1.0, HERRIG_TE_SLOPE).normalized();
+        te_c_ = Vec2(1.0, 0.0) - r * d;
         te_r_ = r;
-        if (!(std::abs(te_c_.y()) < r)) throw std::invalid_argument("NACA 65 herrig_round_te: the TE circle does not cross the chord line");
-        te_x_ = te_c_.x() + std::sqrt(r * r - te_c_.y() * te_c_.y());
-        const Vec2 a = surface(xs, 1.0)[0] - te_c_, b = surface(xp, -1.0)[0] - te_c_;
-        te_a_[0] = std::atan2(a.y(), a.x());
-        te_a_[1] = std::atan2(b.y(), b.x());
-        te_a_end_ = std::atan2(-te_c_.y(), te_x_ - te_c_.x());
-        if (!(te_a_[0] > te_a_end_ && te_a_end_ > te_a_[1]))
-            throw std::invalid_argument("NACA 65 herrig_round_te: the TE arc does not run aft between its tangency points");
-        x_body_end_[0] = meta_.te_start_x[0] = xs;
-        x_body_end_[1] = meta_.te_start_x[1] = xp;
+        te_x_ = 1.0;  // the TE point (1, 0) = te_c_ + r d is on the chord line: no rescaling
+        const double psi = std::atan2(d.y(), d.x());
+        const double theta = std::atan2(te_h_t_, te_xi_t_ - (1.0 - r));  // thickness-plane angle of the tangency point
+        te_a_[0] = psi + theta;
+        te_a_[1] = psi - theta;
+        te_a_end_ = psi;
+        x_body_end_[0] = x_body_end_[1] = meta_.te_start_x[0] = meta_.te_start_x[1] = te_x_b_;
         return;
     }
     if (p_.variant == Variant::EmeryBase) {

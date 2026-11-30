@@ -40,38 +40,39 @@
 ///    TURBOlenza's closing direction: a sharp TE (wedge), C2 up to it.
 ///
 /// The third variant, "herrig_round_te" (not in TURBOlenza): the NACA 65-series COMPRESSOR-BLADE
-/// section with a circular trailing edge of radius te_radius, as Herrig, Emery & Erwin, NACA RM
-/// L51J16 (1951) build it:
-///  * thickness: the compressor-blade basic thickness (the NACA 65(216)-010 form plus the linear
-///    addition y = 0.0015 x, RM L51J16 p. 5; Bogdonoff & Bogdonoff, NACA ACR L5F07a, Table IV title),
-///    NOT Aungier Table 4-1.  te_radius 0.01 / 0.02: RM L51J16 Table V (p. 17), the half ordinates
-///    of its 1- and 2-percent-chord T.E.R. columns at x = 0 .. 95 %, whose rearward part is the
-///    straight line tangent to the TE circle and to the basic profile forward (p. 5).
-///    te_radius 0.0015 (the blower blade's own blunt end, "the usual 0.15-percent radius", pp. 2,
-///    11) needs the original blower-blade ordinates (RM L51G31 Table I), which are NOT yet entered:
-///    that radius is refused until they are (see HERRIG_TABLE_I in Naca65.cpp);
-///  * the stations are the chord positions x (the NACA ordinate construction, x_u = x - y_t sin(theta),
-///    Abbott, von Doenhoff & Stivers, NACA Rep. 824), not the camber arc-length fraction of the other
-///    two variants; the half thickness between the stations: the quintic in z = sqrt(x) as above,
-///    through the column's stations 0 .. 0.95; beyond 0.95 the straight line of the column continues
-///    with the slope at 0.95 (C1 there; the column is the tangent line, so its curvature is ~0);
-///  * the A10 mean line (closed form, cl0), the surfaces normal to it;
-///  * the LE: the nose circle R_LE = 0.00666 (the L.E. radius of RM L51J16 Tables VI / VII and
-///    TN 3937 Table II), centred on the mean-line tangent at x/c = 0.005, and BladeGen's own
+/// section with a circular trailing edge of radius te_radius, built as Herrig, Emery & Erwin, NACA RM
+/// L51J16 (1951) describe it (p. 5) and their Tables VI / VII state it:
+///  * the thickness form, in the uncambered thickness plane (xi, h): the compressor-blade basic thickness
+///    (the NACA 65(216)-010 form plus the linear addition y = 0.0015 x, RM L51J16 p. 5; Bogdonoff &
+///    Bogdonoff, NACA ACR L5F07a, Table IV title), NOT Aungier Table 4-1.  te_radius 0.01 / 0.02: RM
+///    L51J16 Table V (p. 17), the half ordinates of its 1- and 2-percent-chord T.E.R. columns at x = 0 ..
+///    95 %, interpolated by the quintic in z = sqrt(xi) as above; then the straight line tangent to that
+///    curve and to the TE circle of radius te_radius centred at (1 - te_radius, 0) (so the circle passes
+///    through (1, 0)): its forward tangency xi_a is the last root on [0.6, 0.95] of
+///    dist(centre, tangent line at xi) - r (Brent), its circle tangency xi_t the foot of the centre on the
+///    line; then the circle to xi = 1.  G1 at xi_a (the spline's curvature to the line's zero) and at xi_t.
+///    te_radius 0.0015 (the blower blade's own blunt end, "the usual 0.15-percent radius", pp. 2, 11)
+///    needs the original blower-blade ordinates (RM L51G31 Table I), which are NOT yet entered: that
+///    radius is refused until they are (see HERRIG_TABLE_I in Naca65.cpp);
+///  * the camber: the thickness form laid about the mean line by the NACA ordinate construction
+///    (x_u = x - y_t sin(theta), y_u = y_c + y_t cos(theta), Abbott, von Doenhoff & Stivers, NACA Rep.
+///    824) at the CHORD stations x, not the camber arc-length fraction of the other two variants: up to
+///    the last table station x = 0.95 the A10 mean line (closed form, cl0) and xi = x; from the chord
+///    station x_b where the TE circle starts, the straight mean line of slope -0.505 through (1, 0) (the
+///    tables' "slope of radius through T.E.") with xi = 1 - |(1, -0.505)| (1 - x), the arc length from the
+///    TE, so the cambered TE is the thickness form's TE turned rigidly: its circle has the radius
+///    te_radius and the centre (1, 0) - te_radius (1, -0.505) / |(1, -0.505)|, as the tables state, and
+///    passes through (1, 0).  On (0.95, x_b) the mean line y(x) and the station xi(x) are quintic Hermite
+///    blends, C2 at both ends (no table station there);
+///  * the LE: the nose circle R_LE = 0.00666 (the L.E. radius of RM L51J16 Tables VI / VII and TN 3937
+///    Table II), centred on the mean-line tangent at x/c = 0.005, and BladeGen's own
 ///    monotone_curvature_fair, unchanged;
-///  * the TE: the circle of radius te_radius tangent to BOTH surfaces (its centre and the two
-///    tangency points solve S_s(x_s) - r N_s(x_s) = S_p(x_p) - r N_p(x_p), N the outward unit
-///    normals; Newton), the arc between the tangency points is the closure: a true circular arc,
-///    G1 at the tangency points (the curvature jumps from the surface's to 1 / te_radius);
-///  * the frame: the sections above are built in the NOMINAL frame of the source tables (x/c = 1 at
-///    the mean line's end, the LE point (0, 0)); the arc reaches its crossing with the nominal chord
-///    line y = 0 at x = te_point_x, which is BladeGen's TE point.  The samples (sample_side,
-///    sample_loop) and the metadata are divided by te_point_x, so the TE point is (1, 0) and the
-///    chord line is unchanged (a pure scale, no rotation): one BladeGen chord = te_point_x nominal
-///    chords (Naca65Metadata::te_point_x).  The laws (station, half_thickness, camber_point,
-///    surface) stay in the nominal frame;
-///  * only t_max_over_c = 0.10 (the tables' thickness) and te_radius 0.01 / 0.02 (0.0015 when
-///    Table I is entered) are accepted.
+///  * the TE closure: the arc of that circle between the images of the thickness-plane tangency points,
+///    a true circular arc, G1 at the tangency points (the curvature jumps from the surface's to
+///    1 / te_radius); the TE point is (1, 0), so te_point_x = 1 (the frame code below, which divides the
+///    samples by te_point_x, keeps the 0.15 % version's TE beyond x = 1 possible);
+///  * only t_max_over_c = 0.10 (the tables' thickness) and te_radius 0.01 / 0.02 (0.0015 when Table I
+///    is entered) are accepted.
 #pragma once
 
 #include "math/BSpline.hpp"
@@ -147,6 +148,9 @@ struct Naca65Metadata
     /// HerrigRoundTe: x of BladeGen's TE point in the nominal frame (one BladeGen chord = te_point_x
     /// nominal chords); 1 for the other variants.  The other metadata are in BladeGen's frame.
     double te_point_x = 1.0;
+    /// HerrigRoundTe: the thickness-plane stations where the TE line leaves the Table V curve (xi_a) and meets
+    /// the TE circle (xi_t), and the chord station x_b where the circle starts on both sides; 0 otherwise.
+    double te_line_xi = 0.0, te_circle_xi = 0.0, te_circle_x = 0.0;
     double camber_angle = 0.0, chi_le = 0.0, chi_te = 0.0;
     double max_thickness = 0.0, max_thickness_station = 0.0;
     double le_fairness[2] = {0, 0};      ///< suction, pressure
@@ -201,9 +205,14 @@ private:
     double sig_tan_ = 1.0, h_tan_ = 0.0, h_start_ = 0.0;
     // HerrigRoundTe: the TE circle (nominal frame), the arc angles, the TE point's x
     [[nodiscard]] bool herrig() const noexcept { return p_.variant == Variant::HerrigRoundTe; }
-    [[nodiscard]] std::array<double, 3> herrig_half3(double x) const;  ///< h, dh/dx, d2h/dx2
+    [[nodiscard]] std::array<double, 3> herrig_half3(double xi) const;  ///< thickness plane: h, dh/dxi, d2h/dxi2
+    [[nodiscard]] std::array<double, 4> herrig_mean(double x) const;    ///< mean line y and 3 x-derivatives
+    [[nodiscard]] std::array<double, 3> herrig_phi(double x) const;     ///< xi(x) and 2 derivatives
+    void build_herrig_te_form();
     Vec2 te_c_{1.0, 0.0};
-    double te_r_ = 0.0, te_a_[2] = {0, 0}, te_a_end_ = 0.0, te_x_ = 1.0, h95_[2] = {0, 0};
+    double te_r_ = 0.0, te_a_[2] = {0, 0}, te_a_end_ = 0.0, te_x_ = 1.0;
+    double te_xi_a_ = 1.0, te_h_a_ = 0.0, te_s_l_ = 0.0, te_xi_t_ = 1.0, te_h_t_ = 0.0, te_x_b_ = 1.0;
+    std::vector<double> mean_c_, phi_c_;  // blend polynomials on (0.95, x_b): degree 7 (C3) and 5 (C2)
     WhewellFair le_[2];
     double x_body_start_[2] = {0, 0}, x_body_end_[2] = {1, 1};
     Math::BSpline2 te_conn_;  // Kovach: SS end -> TE point -> PS end

@@ -238,7 +238,7 @@ Naca65Params herrig(double r)
 }
 }  // namespace
 
-TEST_CASE("herrig_round_te: the thickness is RM L51J16 Table V at the chord stations", "[naca][herrig]")
+TEST_CASE("herrig_round_te: the thickness form is RM L51J16 Table V, the tangent line and the TE circle", "[naca][herrig]")
 {
     // Table V (p. 17), +-y in percent of chord, the 1- and 2-percent T.E.R. columns, x = 0 .. 95 %
     const double X[] = {0, 0.5, 0.75, 1.25, 2.5, 5, 7.5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95};
@@ -248,60 +248,78 @@ TEST_CASE("herrig_round_te: the thickness is RM L51J16 Table V at the chord stat
                          5.057, 5.029, 4.870, 4.574, 4.275, 3.976, 3.677, 3.378, 3.080, 2.781, 2.482, 2.183};
     for (double r : {0.01, 0.02}) {
         const Naca65Section s(herrig(r));
+        const auto& m = s.metadata();
         const double* T = r == 0.01 ? T1 : T2;
+        // the line leaves the Table V curve aft of the stations it reproduces exactly
+        REQUIRE(m.te_line_xi > 0.6);
+        REQUIRE(m.te_line_xi < 0.95);
         for (int i = 1; i < 25; ++i) {
-            CHECK(s.station(X[i] / 100.0) == X[i] / 100.0);  // chord stations, not camber arc length
-            CHECK(s.half_thickness(X[i] / 100.0) == Approx(T[i] / 100.0).margin(1e-13));
+            const double x = X[i] / 100.0;
+            CHECK(s.station(x) == x);  // chord stations up to the last table station, not camber arc length
+            if (x <= m.te_line_xi) CHECK(s.half_thickness(x) == Approx(T[i] / 100.0).margin(1e-13));
+            else CHECK(std::abs(s.half_thickness(x) - T[i] / 100.0) < 1e-5);  // on the tangent line (Table V: 3 digits)
         }
         CHECK(std::abs(s.half_thickness(0.0)) < 1e-6);  // the law is evaluated at sigma >= 1e-12 (as the other variants)
-        // beyond the last station the column's straight line continues (C1 at 0.95)
-        const double h95 = s.half_thickness(0.95), hm = s.half_thickness(0.95 - 1e-7), slope = (h95 - hm) / 1e-7;
-        CHECK(s.half_thickness(0.97) == Approx(h95 + 0.02 * slope).margin(1e-8));
-        // the thickened part is Herrig's straight line: the 60 .. 95 % stations lie on one line to the table's rounding
-        const double sl = (T[24] - T[17]) / 35.0;
-        for (int i = 17; i < 25; ++i) CHECK(std::abs(T[i] - (T[17] + sl * (X[i] - 60.0))) < 2e-3);
-        // the surfaces are the NACA construction: x_u = x - h sin(theta), y_u = y_c + h cos(theta)
-        const double x = 0.95, th = std::atan(a10(x, 1.2)[1]);
-        const auto U = s.surface(x, 1.0);
-        CHECK(U[0].x() == Approx(x - T[24] / 100.0 * std::sin(th)).margin(1e-12));
-        CHECK(U[0].y() == Approx(a10(x, 1.2)[0] + T[24] / 100.0 * std::cos(th)).margin(1e-12));
-        CHECK(s.metadata().le_radius * s.metadata().te_point_x == Approx(0.00666).epsilon(1e-14));
+        // the line: G1 onto the Table V curve at xi_a, tangent to the circle of radius r centred at (1 - r, 0)
+        const double xa = m.te_line_xi, xt = m.te_circle_xi, e = 1e-7;
+        const double sl = (s.half_thickness(xt - e) - s.half_thickness(xa + e)) / (xt - xa - 2 * e);
+        CHECK((s.half_thickness(xa) - s.half_thickness(xa - e)) / e == Approx(sl).margin(1e-6));
+        const double c = 1.0 - r, ha = s.half_thickness(xa);
+        CHECK((ha + sl * (c - xa)) / std::sqrt(1 + sl * sl) == Approx(r).epsilon(1e-9));
+        CHECK(std::hypot(xt - c, s.half_thickness(xt)) == Approx(r).epsilon(1e-12));
+        for (double xi : {xt + 0.25 * (1 - xt), xt + 0.5 * (1 - xt), xt + 0.9 * (1 - xt)})
+            CHECK(std::hypot(xi - c, s.half_thickness(xi)) == Approx(r).epsilon(1e-12));
+        // the surfaces are the NACA construction at the stations: x_u = x - h sin(theta), y_u = y_c + h cos(theta), A10
+        for (double x : {0.5, 0.9, 0.95}) {
+            const double th = std::atan(a10(x, 1.2)[1]), h = s.half_thickness(x);
+            const auto U = s.surface(x, 1.0);
+            CHECK(U[0].x() == Approx(x - h * std::sin(th)).margin(1e-12));
+            CHECK(U[0].y() == Approx(a10(x, 1.2)[0] + h * std::cos(th)).margin(1e-12));
+            CHECK(s.camber_point(x).y() == a10(x, 1.2)[0]);
+        }
+        CHECK(m.le_radius == Approx(0.00666).epsilon(1e-14));
     }
 }
 
-TEST_CASE("herrig_round_te: a true circular TE arc tangent to both surfaces, the TE point (1, 0)", "[naca][herrig]")
+TEST_CASE("herrig_round_te: the TE circle as the tables state it, on the straight mean line, G1 arc", "[naca][herrig]")
 {
     for (double r : {0.01, 0.02}) {
         const Naca65Section s(herrig(r));
         const auto& m = s.metadata();
-        const double X = m.te_point_x;
-        CHECK(X < 1.0);
-        CHECK(X > 1.0 - r);
-        CHECK(m.te_radius * X == Approx(r).epsilon(1e-14));
-        const Vec2 C = m.te_center * X;  // nominal frame
-        // the centre on the mean line (within the A10's curvature over the offset), the TE point on the chord line
-        CHECK(std::abs(C.y() - a10(C.x(), 1.2)[0]) < 1e-5);
-        CHECK(std::hypot(X - C.x(), C.y()) == Approx(r).epsilon(1e-13));
+        CHECK(m.te_point_x == 1.0);
+        CHECK(m.te_radius == r);
+        // centre on the line of slope -0.505 through (1, 0), at distance r: the circle passes through (1, 0)
+        const Vec2 d = Vec2(1.0, -0.505).normalized(), C = Vec2(1.0, 0.0) - r * d;
+        CHECK((m.te_center - C).norm() < 1e-15);
+        const double xb = m.te_circle_x;
+        CHECK(xb > 0.95);
+        CHECK(xb < 1.0 - 0.5 * r);
+        // the mean line: straight from x_b on, the blend C3 at 0.95 (so the surfaces are G2 there)
+        for (double x : {xb, 0.5 * (xb + 1.0)}) CHECK(s.camber_point(x).y() == Approx(-0.505 * (x - 1.0)).margin(1e-15));
+        for (double side : {1.0, -1.0}) {
+            const auto L = s.surface(0.95 - 1e-9, side), R = s.surface(0.95 + 1e-9, side);
+            CHECK((L[1] - R[1]).norm() < 1e-6);
+            CHECK((L[2] - R[2]).norm() < 1e-3);
+        }
         for (int k = 0; k < 2; ++k) {
             const double side = k == 0 ? 1.0 : -1.0;
-            const auto P = s.surface(m.te_start_x[k], side);
-            // tangency: the radius vector is normal to the surface tangent, of length r (G1)
-            const Vec2 d = P[0] - C;
-            CHECK(d.norm() == Approx(r).epsilon(1e-11));
-            CHECK(std::abs(d.dot(P[1].normalized())) < 1e-10 * r);
-            // the TE piece of the samples is the arc: |X - C| = r, curvature 1 / r (BladeGen frame: x 1 / X)
+            CHECK(m.te_start_x[k] == xb);
+            const auto P = s.surface(xb, side);
+            // tangency (G1): the radius vector normal to the surface tangent, of length r
+            const Vec2 rv = P[0] - C;
+            CHECK(rv.norm() == Approx(r).epsilon(1e-12));
+            CHECK(std::abs(rv.dot(P[1].normalized())) < 1e-12 * r);
+            // the TE piece of the samples is the arc: |X - C| = r, curvature 1 / r, ending at (1, 0)
             const auto c = s.sample_side(k == 0 ? Profile::Side::Suction : Profile::Side::Pressure, 60, 200);
             REQUIRE(c.xy.back() == Vec2(1.0, 0.0));
             REQUIRE(c.xy.front() == Vec2(0.0, 0.0));
-            for (std::size_t i = 0; i < c.xy.size(); ++i) {
-                if (c.piece[i] != static_cast<int>(Profile::Piece::TrailingEdge)) continue;
-                CHECK((c.xy[i] * X - C).norm() == Approx(r).epsilon(1e-12));
-                CHECK(c.kappa[i] == Approx(X / r).epsilon(1e-9));  // convex: > 0
-            }
-            // the body ends exactly where the arc starts (position and tangent direction)
             std::size_t j = 0;
             while (c.piece[j] != static_cast<int>(Profile::Piece::TrailingEdge)) ++j;
-            CHECK((c.xy[j - 1] * X - P[0]).norm() < 1e-14);
+            CHECK((c.xy[j - 1] - P[0]).norm() < 1e-14);  // the body ends where the arc starts
+            for (std::size_t i = j; i < c.xy.size(); ++i) {
+                CHECK((c.xy[i] - C).norm() == Approx(r).epsilon(1e-12));
+                CHECK(c.kappa[i] == Approx(1.0 / r).epsilon(1e-9));  // convex: > 0
+            }
         }
         const auto q = check_quality(s);
         CHECK(q.ok());

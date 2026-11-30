@@ -311,6 +311,10 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
     const IterationSettings& it = config.iteration;
     if (it.max_density_iterations < 1) throw GeneralOperatorError("max_density_iterations must be at least 1");
     if (config.kutta && it.max_kutta_iterations < 1) throw GeneralOperatorError("max_kutta_iterations must be at least 1");
+    if (config.kutta && it.kutta_form != KuttaForm::WallSpeeds)
+        throw GeneralOperatorError(std::format("kutta_form = {}: the general-mesh solve has the wall-speed Kutta condition "
+                                               "only (Eq. 13-58 is not implemented here)",
+                                               kutta_form_name(it.kutta_form)));
     const int limit = config.kutta ? std::min(it.max_density_iterations, it.max_kutta_iterations) : it.max_density_iterations;
 
     std::vector<double> rho(z(op->n_nodes()));

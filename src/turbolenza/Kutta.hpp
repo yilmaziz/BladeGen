@@ -18,12 +18,31 @@
 /// with r = r_te, and Delta(cot beta) = Delta(r C_U) / (r int_0^1 W_m d eta) [13-59] with r = r_out
 /// (the far exit, where the angle is applied; cot of his angle from the tangent = tan of ours).
 /// So Delta is v1's times r_te / r_out; S and tan(beta) are the sheet's own (Metrics.hpp).
+///
+/// Not in v1, opt-in (KuttaForm::Averaged, Config.hpp; default KuttaForm::WallSpeeds is the rule
+/// above, bit for bit): the averaged trailing-edge velocity of Aungier 2000 Eq. 13-58, p. 245,
+///   W~_te = (1/2) W_te + (W_m)_te / (cos beta0 + cos beta1),
+/// "the Kutta condition as an average for the flow inside and outside the blade row at the trailing
+/// edge", recommended there for large differences between beta0 and beta1 at the TE.  Eq. 13-58 is
+/// Aungier's; the rest is our reading, not printed:
+///  * it is applied per surface, W~0 = W0/2 + W_m(i, 0) / (c0 + c1), W~1 = W1/2 + W_m(i, J) / (c0 + c1),
+///    with |W| and the recovered W_m field (Flow.hpp; valid with transpiration, psi_m != 0 on the wall)
+///    at the two wall nodes of i = last_blade_i, and the common c0 + c1 of that station;
+///  * the cos is of the wall angle from the MERIDIONAL direction, c = 1 / sqrt(1 + tan^2 beta) with
+///    the project's tan(beta) = dy/dm (as in Eq. 13-57 above): on a wall W_m = W cos(beta), so with
+///    beta0 = beta1 it reduces to W~ = W exactly (the tangential-angle reading would not);
+///  * Eq. 13-57 takes W~0 - W~1 in place of W0 - W1 (KuttaResidual::wall_difference), all else unchanged;
+///  * the residual and eps_K use the same quantity, R~ = W~_SS - W~_PS, eps_K = |R~| / (0.5 (|W~_SS| +
+///    |W~_PS|)), so the loop converges to its fixed point W~0 = W~1; with wall tangency that is
+///    W0 (3 c0 + c1) = W1 (c0 + 3 c1), not W0 = W1.
 #pragma once
 
+#include "turbolenza/Config.hpp"
 #include "turbolenza/Flow.hpp"
 #include "turbolenza/GridData.hpp"
 #include "turbolenza/Metrics.hpp"
 
+#include <limits>
 #include <stdexcept>
 
 namespace BladeGen::Turbolenza {
@@ -43,14 +62,20 @@ struct TrailingEdgeStation
     int ss_j = 0, ps_j = 0;
 };
 
-/// v1 KuttaResidual.
+/// v1 KuttaResidual.  W_ss, W_ps, residual, normalized and wall_difference are those of the form:
+/// the wall speeds (WallSpeeds) or the averaged W~ of Eq. 13-58 (Averaged).
 struct KuttaResidual
 {
     TrailingEdgeStation station;
     double W_ss = 0.0, W_ps = 0.0;
     double residual = 0.0;          ///< R_K = W_ss - W_ps
     double normalized = 0.0;        ///< eps_K
-    double wall_difference = 0.0;   ///< W0 - W1
+    double wall_difference = 0.0;   ///< W0 - W1 (eta = 0 minus eta = 1), the difference Eq. 13-57 takes
+    // not in v1
+    KuttaForm form = KuttaForm::WallSpeeds;
+    double W_wall_ss = 0.0, W_wall_ps = 0.0;  ///< |W| at the SS / PS wall nodes (both forms)
+    double Wt_ss = std::numeric_limits<double>::quiet_NaN();  ///< W~ of Eq. 13-58 (NaN under WallSpeeds)
+    double Wt_ps = std::numeric_limits<double>::quiet_NaN();
 };
 
 /// v1 ExitAngleCorrection (undamped).
@@ -63,7 +88,12 @@ struct ExitAngleCorrection
 };
 
 [[nodiscard]] TrailingEdgeStation trailing_edge_station(const Grid& grid);
+/// The wall-speed residual (Eq. 5-34), the production rule.
 [[nodiscard]] KuttaResidual kutta_residual(const FlowField& flow, const Grid& grid);
+/// Not in v1: the residual of the form on *metrics.grid; WallSpeeds is the overload above exactly,
+/// Averaged forms W~ of Eq. 13-58 with cos beta0, cos beta1 from metrics.tan_beta0 / tan_beta1 at
+/// the TE station (KuttaError for a non-finite slope, W_m or speed there).
+[[nodiscard]] KuttaResidual kutta_residual(const FlowField& flow, const GridMetrics& metrics, KuttaForm form);
 [[nodiscard]] ExitAngleCorrection exit_angle_correction(const KuttaResidual& residual, const FlowField& flow,
                                                         const GridMetrics& metrics);
 [[nodiscard]] double next_exit_angle(double exit_angle, const ExitAngleCorrection& correction, double relaxation);

@@ -26,6 +26,15 @@ namespace BladeGen::Turbolenza {
 /// v1 KUTTA_RELAXATION: lambda_K of the project baseline (the undamped Aungier correction).
 inline constexpr double kKuttaRelaxation = 1.0;
 
+/// Not in v1: the trailing-edge quantity of the Kutta condition (Kutta.hpp).  "wall_speeds": the
+/// wall speeds W_SS, W_PS (Aungier 2003 Eq. 5-34; the production rule, default).  "averaged": the
+/// averaged TE velocity W~ of Aungier 2000 Eq. 13-58, p. 245, in the residual and in Eq. 13-57.
+enum class KuttaForm { WallSpeeds, Averaged };
+[[nodiscard]] constexpr const char* kutta_form_name(KuttaForm f) noexcept
+{
+    return f == KuttaForm::Averaged ? "averaged" : "wall_speeds";
+}
+
 /// v1 FlowConditions: the operating point.
 struct FlowConditions
 {
@@ -49,6 +58,7 @@ struct IterationSettings
     double density_relaxation = kDensityRelaxation;     ///< lambda_rho, 0 < lambda_rho <= 1
     std::optional<double> velocity_tolerance;           ///< empty: density_tolerance
     double kutta_relaxation = kKuttaRelaxation;         ///< lambda_K, 0 < lambda_K <= 1
+    KuttaForm kutta_form = KuttaForm::WallSpeeds;       ///< not in v1: Eq. 5-34 (default) or Eq. 13-58
     bool stop_at_sonic = true;
 };
 

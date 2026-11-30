@@ -97,6 +97,7 @@ struct Context
     double mass_flow_per_depth = 0.0, c_ref = 0.0, relaxation = 0.0;
     int f = 0, l = 0;
     std::optional<double> kutta_relaxation;  // empty: fixed angle, no correction
+    KuttaForm kutta_form = KuttaForm::WallSpeeds;  // not in v1: Eq. 5-34 or Eq. 13-58 (Kutta.hpp)
     std::optional<InletState> inlet;
     std::string mass_flow_source;
     bool stop_at_sonic = true;
@@ -218,6 +219,7 @@ Context make_context(std::shared_ptr<const Grid> grid, const SolverConfig& confi
                                       config.flow.inlet_absolute_tangential_velocity);
     mass_flow(c, *grid, config, mdot);
     c.relaxation = config.iteration.density_relaxation;
+    c.kutta_form = config.iteration.kutta_form;
     c.f = grid->first_blade_i;
     c.l = grid->last_blade_i;
     c.stop_at_sonic = config.iteration.stop_at_sonic;
@@ -315,6 +317,13 @@ Pass density_pass(const Field& rho, const Context& c)
     return p;
 }
 
+// The residual of the Kutta form: the wall speeds (v1, Eq. 5-34) or, not in v1, Eq. 13-58 (Kutta.hpp).
+KuttaResidual residual_of(const Pass& p, const Context& c)
+{
+    return c.kutta_form == KuttaForm::WallSpeeds ? kutta_residual(p.flow, *c.grid)
+                                                 : kutta_residual(p.flow, *c.metrics, c.kutta_form);
+}
+
 // v1 _kutta_step (production rule): the residual and, coupled, the corrected next angle.
 void kutta_step(Pass& p, const Context& c)
 {
@@ -323,14 +332,14 @@ void kutta_step(Pass& p, const Context& c)
     p.exit_angle = angle;
     if (!c.kutta_relaxation) {
         try {
-            p.kutta = kutta_residual(p.flow, grid);
+            p.kutta = residual_of(p, c);
         } catch (const KuttaError&) {
             p.kutta.reset();
         }
         p.exit_angle_next = angle;
         return;
     }
-    p.kutta = kutta_residual(p.flow, grid);
+    p.kutta = residual_of(p, c);
     p.correction = exit_angle_correction(*p.kutta, p.flow, *c.metrics);
     p.exit_angle_next = next_exit_angle(angle, *p.correction, *c.kutta_relaxation);
 }

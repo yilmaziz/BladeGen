@@ -274,6 +274,19 @@ stream sheet r(m), b(m), and rotating rows, plus Aungier 2000 Eqs. 13-57 and 13-
 - The boundary layer is refused on a sheet that is not a cylinder (Eq. 5-106 carries b(x); the
   march has b = 1) and on rotating rows.
 
+## Not a port: the averaged Kutta form (Aungier 2000 Eq. 13-58)
+
+`CaseSettings::kutta_form` / `IterationSettings::kutta_form` (`KuttaForm`, `Config.hpp`):
+`WallSpeeds` ("wall_speeds", default) is v1's rule, W_SS = W_PS (Aungier 2003 Eq. 5-34), bit for
+bit. `Averaged` ("averaged") uses Aungier 2000 Eq. 13-58 (p. 245, read from the page image),
+W~ = W / 2 + W_m / (cos beta0 + cos beta1), recommended there for large differences between beta0
+and beta1 at the trailing edge. Eq. 13-58 is Aungier's; ours (not printed): it is applied per
+surface with the recovered W_m of each wall node and the common cos sum of the TE station; the cos
+is of the wall angle from the meridional direction (the reading that reduces to W~ = W at
+beta0 = beta1); Eq. 13-57 takes W~0 - W~1; the residual and eps_K use W~ too, so the fixed point is
+W~0 = W~1, i.e. W0 (3 c0 + c1) = W1 (c0 + 3 c1) with wall tangency. `Kutta.hpp` has the details.
+The general-mesh solve (`GeneralSolver`) refuses `Averaged`. The designer window has no control for it.
+
 ## Build and test (Windows, the `bladegen` conda env)
 
 ```

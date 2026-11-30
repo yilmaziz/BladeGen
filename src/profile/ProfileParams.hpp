@@ -11,8 +11,10 @@
 ///     normal to V; it fixes P_LE_SS / P_LE_PS (and P_TE_SS / P_TE_PS);
 ///   * the suction side: cubic B-spline, 5 control points
 ///     [P_LE_SS, P_LE_SS + h_LE V_LE_SS, CP2, P_TE_SS + h_TE V_TE_SS, P_TE_SS];
-///   * the pressure side: cubic B-spline whose interior control points sit at a
-///     prescribed normal thickness t(xi) from the suction side;
+///   * the pressure side: cubic B-spline whose interior control points sit at a normal
+///     offset d_k from the suction side point of their station m'_k:  Q_k = S(u_k) + d_k n_k.
+///     The offset comes from the thickness law, d_k = t(xi_k) (PsMode::ThicknessLaw, the
+///     original construction), or is stored directly (PsMode::DirectOffsets);
 ///   * LE and TE connectors: two-piece quintic B-splines through P_LE (P_TE) that
 ///     match position, tangent and curvature of the neighbouring sides, so the
 ///     closed profile is C2 (see EdgeConnector.hpp).
@@ -44,6 +46,22 @@ enum class ConnectorMode
 
 [[nodiscard]] std::string to_string(ConnectorMode m);
 [[nodiscard]] ConnectorMode connector_mode_from_string(const std::string& s);
+
+/// Where the normal offsets d_k of the free PS control points come from.  Only the source of
+/// d_k differs; the PS B-spline (degree, knots, end points, handles), the SS and the connectors
+/// are the same in both modes.
+enum class PsMode
+{
+    /// d_k = t(xi_k): the thickness law at the station's SS arc-length fraction (default; the
+    /// original construction, bit for bit).
+    ThicknessLaw,
+    /// d_k = PressureSideParams::offsets[k], stored directly (one per station).
+    DirectOffsets,
+};
+
+[[nodiscard]] std::string to_string(PsMode m);
+/// "thickness_law" or "direct_offsets"; anything else throws std::invalid_argument.
+[[nodiscard]] PsMode ps_mode_from_string(const std::string& s);
 
 /// Leading- or trailing-edge family.
 struct EdgeParams
@@ -88,6 +106,10 @@ struct PressureSideParams
     double handle_te_frac = 0.18;  ///< TE handle length / |P_TE_PS - P_LE_PS|
     /// m' stations of the free PS control points (thickness applied there).
     std::vector<double> mprime_ctrl = {0.20, 0.45, 0.80};
+    PsMode mode = PsMode::ThicknessLaw;
+    /// DirectOffsets: the normal offset d_k of every free PS control point (one per station,
+    /// chord units, along the SS normal toward the PS).  Ignored (kept as stored) in ThicknessLaw.
+    std::vector<double> offsets;
 };
 
 /// Complete profile parameter set (one blade section).
@@ -130,7 +152,11 @@ void set_param(ProfileParams& p, const std::string& name, double value);
 void from_vector(ProfileParams& p, const std::vector<double>& v);
 
 /// Linear blend a + w (b - a) of every scalar (connector mode and PS stations from a;
-/// PS stations blended too when both have the same count).
+/// PS stations blended too when both have the same count).  When both are ThicknessLaw this is
+/// the original blend, bit for bit.  When either is DirectOffsets, a ThicknessLaw input is
+/// converted by evaluating its law at its stations (law_offsets), stations and offsets are
+/// blended linearly, the result is DirectOffsets, and w = 0 / w = 1 return a / b unchanged (the
+/// input sections exactly).  Different station counts throw std::invalid_argument then.
 [[nodiscard]] ProfileParams blend(const ProfileParams& a, const ProfileParams& b, double w);
 
 }  // namespace BladeGen::Profile

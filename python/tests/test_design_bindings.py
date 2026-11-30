@@ -58,7 +58,7 @@ def test_design_json_v1_import_and_errors():
         {"name": n, "span": s, "method": "NACA 65", "cl0": c, "t_max_over_c": 0.1, "variant": "kovach_sandercock",
          "stagger_deg": g, "solidity": 1.2} for n, s, c, g in (("Hub", 0, 1.5, 25), ("Mid", 0.5, 1.2, 37), ("Tip", 1, 0.8, 48))]}
     d = json.loads(bg.design_normalize(json.dumps(v1)))
-    assert d["format"] == "bladegen-design-2"
+    assert d["format"] == "bladegen-design-3"
     assert [lay["span"] for lay in d["layers"]] == [0.0, 0.25, 0.5, 0.75, 1.0]
     assert d["layers"][1]["naca"]["cl0"] == pytest.approx(1.35)
     bad = json.loads(bg.design_defaults())

@@ -14,6 +14,8 @@ json to_json(const ProfileParams& p)
     for (const auto& i : Profile::param_table()) j[i.name] = Profile::get_param(p, i.name);
     j["connector"] = Profile::to_string(p.connector);
     j["ps.mprime_ctrl"] = p.ps.mprime_ctrl;
+    j["ps.mode"] = Profile::to_string(p.ps.mode);
+    if (!p.ps.offsets.empty() || p.ps.mode == Profile::PsMode::DirectOffsets) j["ps.offsets"] = p.ps.offsets;
     j["thickness.enforce_c1"] = p.thickness.enforce_c1;
     return j;
 }
@@ -27,6 +29,8 @@ ProfileParams profile_from_json(const json& j)
         if (k.empty() || k[0] == '_') continue;  // metadata
         if (k == "connector") p.connector = Profile::connector_mode_from_string(it->get<std::string>());
         else if (k == "ps.mprime_ctrl") p.ps.mprime_ctrl = it->get<std::vector<double>>();
+        else if (k == "ps.mode") p.ps.mode = Profile::ps_mode_from_string(it->get<std::string>());  // unknown modes throw
+        else if (k == "ps.offsets") p.ps.offsets = it->get<std::vector<double>>();
         else if (k == "thickness.enforce_c1") p.thickness.enforce_c1 = it->get<bool>();
         else Profile::set_param(p, k, it->get<double>());
     }

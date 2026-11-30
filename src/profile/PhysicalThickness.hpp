@@ -136,11 +136,11 @@ struct PhysicalSolveResult
     bool converged = false;
     PhysicalSolveStatus status = PhysicalSolveStatus::NoDescent;
     std::string message;                ///< a summary, or why it was refused (target, residual, range, check)
-    std::array<double, 4> best_raw{};   ///< the last accepted iterate (t_max, mprime_max, t_le, t_te)
+    std::vector<double> best_x;         ///< the last accepted iterate (t_max, mprime_max, t_le, t_te; or the direct offsets)
     std::array<double, 4> best_residual{};  ///< its residual
     double sigma_min = 0.0;             ///< smallest singular value of the last row-normalised Jacobian
     double null_left = 0.0;             ///< three targets: component of p - p0 along the null direction; two: last full step
-    std::array<double, 3> offsets_start{}, offsets{};  ///< the PS offsets d_k at the start and at `params`
+    std::vector<double> offsets_start, offsets;  ///< the PS offsets d_k at the start and at `params`
     double ps_change = 0.0;             ///< ||offsets - offsets_start||
     std::string blocked_param;          ///< BoundBlocked: the raw value whose range blocked the step
     std::vector<std::string> geometry_errors;  ///< GeometryRejected: the failed checks (issue codes)
@@ -176,9 +176,9 @@ struct PhysicalSolveResult
 [[nodiscard]] PhysicalSolveResult solve_physical_thickness_three(const ProfileParams& start, const PhysicalThickness& target,
                                                                  const std::array<bool, 4>& locked, const PhysicalSolveOptions& opt = {});
 
-/// The three PS control offsets d_k = t(xi_k) of a profile (Profile2D's thickness law at its PS
-/// stations; read, not changed).  Throws when the profile cannot be built.
-[[nodiscard]] std::array<double, 3> ps_offsets(const ProfileParams& params);
+/// The PS control offsets d_k of a profile as Profile2D builds them (t(xi_k) or the direct
+/// offsets; read, not changed).  Throws when the profile cannot be built.
+[[nodiscard]] std::vector<double> ps_offsets(const ProfileParams& params);
 
 /// The raw unknowns, in order: thickness.t_max, thickness.mprime_max, thickness.t_le, thickness.t_te.
 [[nodiscard]] const std::array<std::string, 4>& physical_thickness_unknowns();

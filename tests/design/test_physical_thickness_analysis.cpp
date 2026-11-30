@@ -153,7 +153,7 @@ TEST_CASE("physical thickness analysis: null space along the refused cases", "[.
         std::printf("\n== %s\n   param_table ranges: %s, %d it: %s\n   widened t_le/t_te [-0.1, 0.1]: %s, %d it: %s\n", c.what,
                     to_string(rn.status).c_str(), rn.iterations, rn.message.c_str(), to_string(rw.status).c_str(), rw.iterations,
                     rw.message.c_str());
-        Eigen::Vector4d blk(rn.best_raw[0], rn.best_raw[1], rn.best_raw[2], rn.best_raw[3]);
+        Eigen::Vector4d blk(rn.best_x[0], rn.best_x[1], rn.best_x[2], rn.best_x[3]);
         const std::vector<std::pair<const char*, Eigen::Vector4d>> pts = {
             {"start", raw(p0)}, {"blocked (last accepted iterate)", blk}, {"wide-range solution", raw(rw.params)}};
         for (const auto& [name, v] : pts) {

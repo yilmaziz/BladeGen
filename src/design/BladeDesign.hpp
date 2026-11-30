@@ -185,7 +185,7 @@ struct BladeDesign
 };
 
 [[nodiscard]] nlohmann::json to_json(const BladeDesign& d);
-/// Reads "bladegen-design-2"; also "bladegen-design-1" (the v1.0.1 section designer: hub,
+/// Writes "bladegen-design-3"; reads it, "bladegen-design-2" (no PS mode: ThicknessLaw) and "bladegen-design-1" (the v1.0.1 section designer: hub,
 /// mid, tip; the 25 % / 75 % layers are blended from their neighbours).
 [[nodiscard]] BladeDesign design_from_json(const nlohmann::json& j);
 void write_design(const BladeDesign& d, const std::string& path);

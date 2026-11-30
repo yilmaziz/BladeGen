@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -41,17 +42,6 @@ const char* value_name(int k)
 {
     static const char* n[4] = {"t*_max", "x*_max", "t*_LE", "t*_TE"};
     return n[k];
-}
-
-Eigen::Vector4d raw(const ProfileParams& p) { return {p.thickness.t_max, p.thickness.mprime_max, p.thickness.t_le, p.thickness.t_te}; }
-
-ProfileParams with_raw(ProfileParams p, const Eigen::Vector4d& v)
-{
-    p.thickness.t_max = v(0);
-    p.thickness.mprime_max = v(1);
-    p.thickness.t_le = v(2);
-    p.thickness.t_te = v(3);
-    return p;
 }
 
 std::string num(double v, int digits = 3)
@@ -172,22 +162,21 @@ std::vector<std::string> physical_geometry_errors(const ProfileParams& params, s
     return err;
 }
 
-std::array<double, 3> ps_offsets(const ProfileParams& params)
-{
-    const Profile2D prof(params);
-    if (prof.xi_ctrl().size() != 3) throw std::invalid_argument("ps_offsets: the profile does not have three PS control stations");
-    std::array<double, 3> d{};
-    for (std::size_t k = 0; k < 3; ++k) d[k] = thickness_law(prof.xi_ctrl()[k], params.thickness, prof.xi_max());
-    return d;
-}
+std::vector<double> ps_offsets(const ProfileParams& params) { return Profile2D(params).ps_offsets(); }
 
 namespace {
 
-enum class Formulation { ThreeClosestRaw, TwoMinPsChange };
+/// ThreeClosestRaw: three targets, the four raw law values, the raw point closest to the start.
+/// TwoMinPsChange: two targets, the four raw law values, the smallest PS offset change, then the
+/// closest raw point.  TwoOffsets: two targets, the direct offsets d_k, the smallest change of d.
+enum class Formulation { ThreeClosestRaw, TwoMinPsChange, TwoOffsets };
 
 PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickness& target, const std::vector<int>& rows,
                                Formulation form, const PhysicalSolveOptions& opt)
 {
+    using Eigen::Index;
+    using Eigen::MatrixXd;
+    using Eigen::VectorXd;
     check_stations(target.x_le, target.x_te);
     const auto tv = values(target);
     for (int k : rows)
@@ -196,26 +185,50 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
     if (!(opt.fd_step > 0.0) || opt.max_iterations < 0 || opt.max_halvings < 0 || !(opt.t_le_range[0] < opt.t_le_range[1]) ||
         !(opt.t_te_range[0] < opt.t_te_range[1]))
         throw std::invalid_argument("physical thickness: invalid solver options");
-    const auto nr = static_cast<Eigen::Index>(rows.size());
+    const auto nr = static_cast<Index>(rows.size());
+    const bool direct = form == Formulation::TwoOffsets;
+    const std::size_t n_st = start.ps.mprime_ctrl.size();
+    const auto nx = static_cast<Index>(direct ? n_st : 4);
 
-    const auto& names = physical_thickness_unknowns();
-    Eigen::Vector4d lo, hi;
-    const auto& table = param_table();
-    for (int j = 0; j < 2; ++j) {
-        const auto it = std::find_if(table.begin(), table.end(), [&](const ParamInfo& p) { return p.name == names[static_cast<std::size_t>(j)]; });
-        if (it == table.end()) throw std::logic_error("physical thickness: unknown missing from param_table");
-        lo(j) = it->lo;
-        hi(j) = it->hi;
+    // the unknowns: the four raw law values, or the direct offsets
+    std::vector<std::string> names;
+    if (direct)
+        for (std::size_t k = 0; k < n_st; ++k) names.push_back("ps.offsets[" + std::to_string(k) + "]");
+    else
+        for (const auto& s : physical_thickness_unknowns()) names.push_back(s);
+    VectorXd lo = VectorXd::Constant(nx, -std::numeric_limits<double>::infinity());
+    VectorXd hi = VectorXd::Constant(nx, std::numeric_limits<double>::infinity());
+    if (!direct) {  // the raw ranges (the direct offsets have none: the geometry checks decide)
+        const auto& table = param_table();
+        for (Index j = 0; j < 2; ++j) {
+            const auto it = std::find_if(table.begin(), table.end(), [&](const ParamInfo& p) { return p.name == names[static_cast<std::size_t>(j)]; });
+            if (it == table.end()) throw std::logic_error("physical thickness: unknown missing from param_table");
+            lo(j) = it->lo;
+            hi(j) = it->hi;
+        }
+        lo(2) = opt.t_le_range[0];
+        hi(2) = opt.t_le_range[1];
+        lo(3) = opt.t_te_range[0];
+        hi(3) = opt.t_te_range[1];
     }
-    lo(2) = opt.t_le_range[0];
-    hi(2) = opt.t_le_range[1];
-    lo(3) = opt.t_te_range[0];
-    hi(3) = opt.t_te_range[1];
+    auto with_x = [&](const VectorXd& x) {
+        ProfileParams p = start;
+        if (direct) {
+            for (std::size_t k = 0; k < n_st; ++k) p.ps.offsets[k] = x(static_cast<Index>(k));
+        } else {
+            p.thickness.t_max = x(0);
+            p.thickness.mprime_max = x(1);
+            p.thickness.t_le = x(2);
+            p.thickness.t_te = x(3);
+        }
+        return p;
+    };
     auto tol = [&](int k) { return k == static_cast<int>(PhysicalValue::XMax) ? opt.tol_position : opt.tol_thickness; };
-    auto measure = [&](const Eigen::Vector4d& v) { return measure_physical_thickness(with_raw(start, v), target.x_le, target.x_te); };
-    auto offs = [&](const Eigen::Vector4d& v) {
-        const auto a = ps_offsets(with_raw(start, v));
-        return Eigen::Vector3d(a[0], a[1], a[2]);
+    auto measure = [&](const VectorXd& x) { return measure_physical_thickness(with_x(x), target.x_le, target.x_te); };
+    auto offs = [&](const VectorXd& x) -> VectorXd {
+        if (direct) return x;
+        const auto a = ps_offsets(with_x(x));
+        return Eigen::Map<const VectorXd>(a.data(), static_cast<Index>(a.size()));
     };
     auto residual = [&](const PhysicalThickness& m) {  // targets: achieved - target; others: 0
         std::array<double, 4> r{};
@@ -245,11 +258,10 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
                    num(m.circle_x_last) + "): there the thickness is a ramp, not a measurement";
         return {};
     };
+    auto to_vec = [](const VectorXd& v) { return std::vector<double>(v.data(), v.data() + v.size()); };
 
     PhysicalSolveResult out;
     out.params = start;
-    const Eigen::Vector4d p0 = raw(start);
-    for (int j = 0; j < 4; ++j) out.best_raw[static_cast<std::size_t>(j)] = p0(j);
     auto finish_refused = [&](PhysicalSolveStatus st, const std::string& why) {
         out.params = start;
         out.converged = false;
@@ -264,42 +276,56 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
         out.message = "refused: " + why;
         return out;
     };
-    if (start.ps.mprime_ctrl.size() != 3)
-        return finish_refused(PhysicalSolveStatus::Unsupported,
-                              "the Physical mode needs exactly three PS control stations (this profile has " +
-                                  std::to_string(start.ps.mprime_ctrl.size()) + "): its rank argument holds only for three");
-    for (int j = 0; j < 4; ++j)
-        if (!(p0(j) >= lo(j) && p0(j) <= hi(j)))
+    // the formulation must match the construction mode
+    if (direct) {
+        if (start.ps.mode != PsMode::DirectOffsets) throw std::logic_error("physical thickness: the direct-offset solve needs PsMode::DirectOffsets");
+        if (n_st < 2 || start.ps.offsets.size() != n_st)
+            return finish_refused(PhysicalSolveStatus::Unsupported, "the direct-offset solve needs at least two PS stations with one offset each");
+    } else {
+        if (start.ps.mode != PsMode::ThicknessLaw)
+            return finish_refused(PhysicalSolveStatus::Unsupported, "this solve changes the thickness law, but the profile uses direct offsets");
+        if (n_st != 3)
+            return finish_refused(PhysicalSolveStatus::Unsupported,
+                                  "the Physical mode needs exactly three PS control stations (this profile has " + std::to_string(n_st) +
+                                      "): its rank argument holds only for three");
+    }
+    VectorXd x0(nx);
+    if (direct)
+        for (std::size_t k = 0; k < n_st; ++k) x0(static_cast<Index>(k)) = start.ps.offsets[k];
+    else
+        x0 << start.thickness.t_max, start.thickness.mprime_max, start.thickness.t_le, start.thickness.t_te;
+    out.best_x = to_vec(x0);
+    for (Index j = 0; j < nx; ++j)
+        if (!(x0(j) >= lo(j) && x0(j) <= hi(j)))
             return finish_refused(PhysicalSolveStatus::StartOutOfRange, "the start value " + names[static_cast<std::size_t>(j)] + " = " +
-                                                                            num(p0(j), 6) + " lies outside the solver range [" + num(lo(j)) +
+                                                                            num(x0(j), 6) + " lies outside the solver range [" + num(lo(j)) +
                                                                             ", " + num(hi(j)) + "]");
-    Eigen::Vector3d d0;
-    Eigen::Vector4d p = p0;
+    VectorXd d0, x = x0;
     PhysicalThickness m;
     try {
-        d0 = offs(p0);
-        m = measure(p);
+        d0 = offs(x0);
+        m = measure(x);
     } catch (const std::exception& e) {
         return finish_refused(PhysicalSolveStatus::BuildFailed, std::string("the start profile cannot be measured (") + e.what() + ")");
     }
-    for (std::size_t k = 0; k < 3; ++k) out.offsets_start[k] = d0(static_cast<Eigen::Index>(k));
+    out.offsets_start = to_vec(d0);
     if (const auto np = nose_problem(m); !np.empty()) return finish_refused(PhysicalSolveStatus::StationInNose, np);
     std::vector<std::string> warn0;
     if (opt.check_geometry) (void)physical_geometry_errors(start, &warn0);
     auto r = residual(m);
-    Eigen::Vector3d d = d0;
+    VectorXd d = d0;
     auto best_note = [&] {
         const int w = worst(r);
         return std::string("; ") + value_name(w) + " residual " + num(r[static_cast<std::size_t>(w)]) + " (tolerance " + num(tol(w), 1) +
                ") at the best point";
     };
     auto record = [&] {
-        for (int j = 0; j < 4; ++j) out.best_raw[static_cast<std::size_t>(j)] = p(j);
+        out.best_x = to_vec(x);
         out.best_residual = r;
     };
     record();
     auto finish_converged = [&](const std::string& note, PhysicalSolveStatus st = PhysicalSolveStatus::Converged) {
-        const auto cand = with_raw(start, p);
+        const auto cand = with_x(x);
         if (const auto np = nose_problem(m); !np.empty()) return finish_refused(PhysicalSolveStatus::StationInNose, "at the solution " + np);
         if (opt.check_geometry) {
             std::vector<std::string> w;
@@ -314,29 +340,29 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
         out.params = cand;
         out.achieved = m;
         out.residual = r;
-        for (std::size_t k = 0; k < 3; ++k) out.offsets[k] = d(static_cast<Eigen::Index>(k));
+        out.offsets = to_vec(d);
         out.ps_change = (d - d0).norm();
         out.converged = true;
         out.status = st;
-        out.message = std::string(st == PhysicalSolveStatus::Converged ? "converged" : "targets met") + " in " + std::to_string(out.iterations) + " iteration(s); |raw change| " + num((p - p0).norm()) +
-                      "; |PS offset change| " + num(out.ps_change) + note;
+        out.message = std::string(st == PhysicalSolveStatus::Converged ? "converged" : "targets met") + " in " + std::to_string(out.iterations) +
+                      " iteration(s); " + (direct ? std::string() : "|raw change| " + num((x - x0).norm()) + "; ") + "|PS offset change| " +
+                      num(out.ps_change) + note;
         if (!out.warnings.empty()) out.message += "; warnings: " + join(out.warnings);
         if (!out.new_warnings.empty()) out.message += " (new: " + join(out.new_warnings) + ")";
         return out;
     };
     for (;;) {
         const bool on_target = merit(r) <= 1.0;
-        if (on_target && p == p0) return finish_converged("");
-        // central-difference Jacobians: J of the targets (nr x 4), D of the PS offsets (3 x 4)
-        Eigen::MatrixXd J(nr, 4);
-        Eigen::Matrix<double, 3, 4> D;
+        if (on_target && x == x0) return finish_converged("");
+        // central-difference Jacobians: J of the targets (nr x nx); law modes: D of the PS offsets (n_st x 4)
+        MatrixXd J(nr, nx), D(static_cast<Index>(n_st), nx);
         try {
-            for (int j = 0; j < 4; ++j) {
-                Eigen::Vector4d a = p, b = p;
+            for (Index j = 0; j < nx; ++j) {
+                VectorXd a = x, b = x;
                 a(j) += opt.fd_step;
                 b(j) -= opt.fd_step;
                 const auto ma = values(measure(a)), mb = values(measure(b));
-                for (Eigen::Index i = 0; i < nr; ++i) {
+                for (Index i = 0; i < nr; ++i) {
                     const auto k = static_cast<std::size_t>(rows[static_cast<std::size_t>(i)]);
                     J(i, j) = (ma[k] - mb[k]) / (2.0 * opt.fd_step);
                 }
@@ -346,55 +372,57 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
             return finish_refused(PhysicalSolveStatus::BuildFailed,
                                   std::string("the profile cannot be built near the current point (") + e.what() + ")" + best_note());
         }
-        Eigen::MatrixXd Jn = J;
-        for (Eigen::Index i = 0; i < nr; ++i)
+        MatrixXd Jn = J;
+        for (Index i = 0; i < nr; ++i)
             if (Jn.row(i).norm() > 0.0) Jn.row(i) /= Jn.row(i).norm();
-        out.sigma_min = Eigen::JacobiSVD<Eigen::MatrixXd>(Jn).singularValues()(nr - 1);
-        const Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(J);
+        out.sigma_min = Eigen::JacobiSVD<MatrixXd>(Jn).singularValues()(nr - 1);
+        const Eigen::CompleteOrthogonalDecomposition<MatrixXd> cod(J);
         if (cod.rank() < nr || !(out.sigma_min > opt.min_sigma))
             return finish_refused(PhysicalSolveStatus::IllConditioned, "the Jacobian of the targets is singular (sigma_min " + num(out.sigma_min) +
                                                                            "): these values cannot be set independently here" + best_note());
-        Eigen::Vector4d q;
-        Eigen::VectorXd rr(nr);
-        for (Eigen::Index i = 0; i < nr; ++i) rr(i) = r[static_cast<std::size_t>(rows[static_cast<std::size_t>(i)])];
+        VectorXd rr(nr);
+        for (Index i = 0; i < nr; ++i) rr(i) = r[static_cast<std::size_t>(rows[static_cast<std::size_t>(i)])];
+        VectorXd q(nx);
         if (form == Formulation::ThreeClosestRaw) {
-            // linearised closest raw point to p0:  q = p0 + J+ (t - g(p) + J (p - p0))
-            q = p0 + cod.solve(Eigen::VectorXd(-rr + J * (p - p0)));
-            const Eigen::Matrix4d proj_null = Eigen::Matrix4d::Identity() - cod.pseudoInverse() * J;
-            out.null_left = (proj_null * (p - p0)).norm();
-            if (on_target && out.null_left <= opt.tol_null) return finish_converged("");
+            // linearised closest raw point to x0:  q = x0 + J+ (t - g(x) + J (x - x0))
+            q = x0 + cod.solve(VectorXd(-rr + J * (x - x0)));
+            const MatrixXd proj_null = MatrixXd::Identity(nx, nx) - cod.pseudoInverse() * J;
+            out.null_left = (proj_null * (x - x0)).norm();
+        } else if (form == Formulation::TwoOffsets) {
+            // the closest point to d0 on the linearised targets J dd = -r:  q = d0 + J+ (J (d - d0) - r)
+            q = d0 + cod.solve(VectorXd(J * (x - d0) - rr));
+            out.null_left = (q - x).norm();
         } else {
             // offsets: the closest point to d0 on the linearised targets K dd = -r (K = J D+);
-            // raw: D+ dd, then the null direction n of D toward p0
-            const Eigen::JacobiSVD<Eigen::Matrix<double, 3, 4>> sd(D, Eigen::ComputeFullU | Eigen::ComputeFullV);
+            // raw: D+ dd, then the null direction n of D toward x0
+            const Eigen::JacobiSVD<MatrixXd> sd(D, Eigen::ComputeFullU | Eigen::ComputeFullV);
             if (!(sd.singularValues()(2) > opt.min_sigma * sd.singularValues()(0)))
                 return finish_refused(PhysicalSolveStatus::IllConditioned, "the PS offsets do not depend on the four raw values independently here" + best_note());
-            const Eigen::Matrix<double, 4, 3> Dp = sd.matrixV().leftCols<3>() * sd.singularValues().cwiseInverse().asDiagonal() *
-                                                   sd.matrixU().transpose();
-            const Eigen::Vector4d n = sd.matrixV().col(3);
-            const Eigen::MatrixXd K = J * Dp;
-            const Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> ck(K);
+            const MatrixXd Dp = sd.matrixV().leftCols(3) * sd.singularValues().cwiseInverse().asDiagonal() * sd.matrixU().transpose();
+            const VectorXd n = sd.matrixV().col(3);
+            const MatrixXd K = J * Dp;
+            const Eigen::CompleteOrthogonalDecomposition<MatrixXd> ck(K);
             if (ck.rank() < nr)
                 return finish_refused(PhysicalSolveStatus::IllConditioned, "the targets do not depend on the PS offsets independently here" + best_note());
-            const Eigen::Vector3d e = d - d0;
-            const Eigen::Vector3d dd = -e + ck.solve(Eigen::VectorXd(K * e - rr));
-            const Eigen::Vector4d p1 = p + Dp * dd;
-            q = p1 - n.dot(p1 - p0) * n;
-            out.null_left = (q - p).norm();
-            if (on_target && out.null_left <= opt.tol_null) return finish_converged("");
+            const VectorXd e = d - d0;
+            const VectorXd dd = -e + ck.solve(VectorXd(K * e - rr));
+            const VectorXd p1 = x + Dp * dd;
+            q = p1 - n.dot(p1 - x0) * n;
+            out.null_left = (q - x).norm();
         }
+        if (on_target && out.null_left <= opt.tol_null) return finish_converged("");
         if (out.iterations >= opt.max_iterations)
             return finish_refused(PhysicalSolveStatus::IterationLimit, "no convergence in " + std::to_string(opt.max_iterations) + " iterations" + best_note());
-        const Eigen::Vector4d step = q - p;
+        const VectorXd step = q - x;
         ++out.iterations;
         bool accepted = false;
         std::string blocked;
         out.blocked_param.clear();
         double lam = 1.0;
         for (int h = 0; h <= opt.max_halvings; ++h, lam *= 0.5) {
-            const Eigen::Vector4d trial = p + lam * step;
+            const VectorXd trial = x + lam * step;
             bool inside = true;
-            for (int j = 0; j < 4; ++j)
+            for (Index j = 0; j < nx; ++j)
                 if (!(trial(j) >= lo(j) && trial(j) <= hi(j))) {
                     inside = false;
                     out.blocked_param = names[static_cast<std::size_t>(j)];
@@ -404,7 +432,7 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
                 }
             if (!inside) continue;
             PhysicalThickness mt;
-            Eigen::Vector3d dt;
+            VectorXd dt;
             try {
                 mt = measure(trial);
                 dt = offs(trial);
@@ -412,19 +440,15 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
                 continue;
             }
             const auto rt = residual(mt);
-            // off target: the residual must decrease.  On target (the closest-point phase) the step
-            // goes to the linearised optimum q, so every trial on it (lam > 0) is closer to q: the
-            // linearised phase objective (three targets: the null component of p - p0; two: the PS
-            // change, then that null component) decreases strictly.  The trial must stay on
-            // target; what the true objective can lose is bounded by the target tolerance
-            // (|J+| tol, a few 1e-6 in the raw values), not by the step.
-            // The true objective (PS change, raw distance) is not checked on target: it can rise by
-            // second-order, step-dependent amounts (enforcing its non-increase to 1e-9 stalls the
-            // phase: a raw null move and the target corrections change d at second order).  The
-            // optimality of the result is tested (tests/design/test_physical_thickness.cpp).
+            // Off target: the residual must decrease.  On target (the closest-point phase) a trial
+            // must stay on target; it lies on the step to the linearised optimum q, so the
+            // linearised phase objective decreases.  The true objective (PS change, raw distance)
+            // is not checked there: it can rise by second-order, step-dependent amounts (requiring
+            // its non-increase to 1e-9 stalls the phase).  The optimality of the result is tested
+            // (tests/design/test_physical_thickness.cpp).
             const bool ok = on_target ? merit(rt) <= 1.0 : merit(rt) < merit(r);
             if (ok) {
-                p = trial;
+                x = trial;
                 m = mt;
                 r = rt;
                 d = dt;
@@ -452,7 +476,7 @@ PhysicalSolveResult solve_impl(const ProfileParams& start, const PhysicalThickne
 PhysicalSolveResult solve_physical_thickness(const ProfileParams& start, const PhysicalThickness& target, const PhysicalSolveOptions& opt)
 {
     return solve_impl(start, target, {static_cast<int>(PhysicalValue::TMax), static_cast<int>(PhysicalValue::XMax)},
-                      Formulation::TwoMinPsChange, opt);
+                      start.ps.mode == PsMode::DirectOffsets ? Formulation::TwoOffsets : Formulation::TwoMinPsChange, opt);
 }
 
 PhysicalSolveResult solve_physical_thickness_three(const ProfileParams& start, const PhysicalThickness& target,

@@ -1,5 +1,7 @@
 #include "profile/ProfileParams.hpp"
 
+#include "profile/PsOffsets.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -27,6 +29,18 @@ ConnectorMode connector_mode_from_string(const std::string& s)
     throw std::invalid_argument("unknown connector mode '" + s + "' (Fair, C2Parametric or G2Legacy)");
 }
 
+std::string to_string(PsMode m)
+{
+    return m == PsMode::DirectOffsets ? "direct_offsets" : "thickness_law";
+}
+
+PsMode ps_mode_from_string(const std::string& s)
+{
+    if (s == "thickness_law") return PsMode::ThicknessLaw;
+    if (s == "direct_offsets") return PsMode::DirectOffsets;
+    throw std::invalid_argument("unknown pressure-side mode '" + s + "' (thickness_law or direct_offsets)");
+}
+
 ProfileParams ProfileParams::naca65_1210()
 {
     // BladeGen's own inverse fit of NACA 65-(12)10 (blade2d naca65_1210_XY_dense241.csv)
@@ -37,7 +51,7 @@ ProfileParams ProfileParams::naca65_1210()
     p.te = {0.0002, 4.0, -0.000125, 26.350313, 11.924809, 0.0, 1.0};
     p.ss = {0.094282, 0.52934, 0.178684, 0.026252};
     p.thickness = {0.110394, 0.40528, 0.036028, 0.001928, 0.683756, 1.147683, false};
-    p.ps = {0.010024, 0.048277, {0.2, 0.45, 0.8}};
+    p.ps = {0.010024, 0.048277, {0.2, 0.45, 0.8}, PsMode::ThicknessLaw, {}};
     return p;
 }
 
@@ -50,7 +64,7 @@ ProfileParams ProfileParams::naca65_1210_blade2d()
     p.te = {0.000255, 4.0, -0.000526, 24.659155, 6.386629, 0.0, 0.20};
     p.ss = {0.092724, 0.52168, 0.177553, 0.041191};
     p.thickness = {0.11027, 0.405561, 0.035922, 0.002126, 0.685326, 1.145254, false};
-    p.ps = {0.006057, 0.05123, {0.2, 0.45, 0.8}};
+    p.ps = {0.006057, 0.05123, {0.2, 0.45, 0.8}, PsMode::ThicknessLaw, {}};
     p.connector = ConnectorMode::G2Legacy;  // le_alpha_* = 0.28, te_alpha_* = 0.20
     return p;
 }
@@ -63,7 +77,7 @@ ProfileParams ProfileParams::cda_start()
     p.te = {0.004, 1.2, 0.0, 9.0, 1.0, 1.0, 1.0};
     p.ss = {0.16, 0.40, 0.15, 0.29};
     p.thickness = {0.080, 0.30, 0.030, 0.006, 1.0, 1.5, false};
-    p.ps = {0.14, 0.18, {0.20, 0.45, 0.80}};
+    p.ps = {0.14, 0.18, {0.20, 0.45, 0.80}, PsMode::ThicknessLaw, {}};
     return p;
 }
 
@@ -165,6 +179,30 @@ void from_vector(ProfileParams& p, const std::vector<double>& v)
 
 ProfileParams blend(const ProfileParams& a, const ProfileParams& b, double w)
 {
+    if (a.ps.mode == PsMode::DirectOffsets || b.ps.mode == PsMode::DirectOffsets) {
+        // direct offsets or mixed: the input sections exactly at w = 0 / 1; between them the
+        // scalars as below, the stations and the offsets (a law layer's by evaluating its law)
+        // linearly, in DirectOffsets mode
+        if (w == 0.0) return a;
+        if (w == 1.0) return b;
+        if (a.ps.mprime_ctrl.size() != b.ps.mprime_ctrl.size())
+            throw std::invalid_argument("blend: direct-offset sections need the same number of PS stations");
+        const auto da = a.ps.mode == PsMode::DirectOffsets ? a.ps.offsets : law_offsets(a);
+        const auto db = b.ps.mode == PsMode::DirectOffsets ? b.ps.offsets : law_offsets(b);
+        ProfileParams out = a;
+        const auto va = to_vector(a), vb = to_vector(b);
+        std::vector<double> v(va.size());
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = va[i] + w * (vb[i] - va[i]);
+        from_vector(out, v);
+        out.thickness.enforce_c1 = (w < 0.5) ? a.thickness.enforce_c1 : b.thickness.enforce_c1;
+        out.ps.mode = PsMode::DirectOffsets;
+        out.ps.offsets.resize(da.size());
+        for (std::size_t i = 0; i < da.size(); ++i) {
+            out.ps.mprime_ctrl[i] = a.ps.mprime_ctrl[i] + w * (b.ps.mprime_ctrl[i] - a.ps.mprime_ctrl[i]);
+            out.ps.offsets[i] = da[i] + w * (db[i] - da[i]);
+        }
+        return out;
+    }
     ProfileParams out = a;
     const auto va = to_vector(a), vb = to_vector(b);
     std::vector<double> v(va.size());

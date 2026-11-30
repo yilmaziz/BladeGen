@@ -19,7 +19,10 @@ namespace BladeGen::Design {
 namespace {
 
 using json = nlohmann::json;
-constexpr const char* kFormat = "bladegen-design-2";
+// v3 adds the pressure-side construction mode and the direct offsets of every custom profile
+// ("ps.mode", "ps.offsets"); v2 files have neither and load in ThicknessLaw mode, unchanged.
+constexpr const char* kFormat = "bladegen-design-3";
+constexpr const char* kFormatV2 = "bladegen-design-2";
 constexpr const char* kFormatV1 = "bladegen-design-1";
 constexpr std::size_t kCacheSize = 48;
 
@@ -190,7 +193,7 @@ Layer dunavant_naca65_12a10_layer()
     p.le = {0.01337318201, 1.278236942, -0.0005691068374, 26.89037105, 11.40009292, 24.17356494, 1.0};
     p.ss = {0.09440852665, 0.530093883, 0.1764420393, 0.03812956324};
     p.thickness = {0.1101629939, 0.4011045265, 0.03661794969, 0.003897554613, 0.675874757, 1.116709667, false};
-    p.ps = {0.02, 0.0529419751, {0.2, 0.45, 0.8}};
+    p.ps = {0.02, 0.0529419751, {0.2, 0.45, 0.8}, Profile::PsMode::ThicknessLaw, {}};
     p.connector = Profile::ConnectorMode::Fair;
     // ... and a round trailing edge in place of the fitted one
     p.te = {0.0015, 1.0, 0.0, 25.0, 6.3063, 0.0, 1.0};
@@ -392,7 +395,7 @@ BladeDesign design_from_json(const json& j)
         d.validate();
         return d;
     }
-    if (fmt != kFormat) throw std::invalid_argument("unknown design format '" + fmt + "'");
+    if (fmt != kFormat && fmt != kFormatV2) throw std::invalid_argument("unknown design format '" + fmt + "'");
     d.name = j.value("name", d.name);
     d.n_blades = j.value("n_blades", d.n_blades);
     d.mirror = j.value("mirror", d.mirror);

@@ -36,6 +36,9 @@ bool finite_all(const ProfileParams& p)
         if (!std::isfinite(v)) return false;
     for (double v : p.ps.mprime_ctrl)
         if (!std::isfinite(v)) return false;
+    if (p.ps.mode == PsMode::DirectOffsets)
+        for (double v : p.ps.offsets)
+            if (!std::isfinite(v)) return false;
     return true;
 }
 
@@ -112,6 +115,8 @@ void validate(const ProfileParams& p)
         require(p.ps.mprime_ctrl[i] > 0.0 && p.ps.mprime_ctrl[i] < 1.0, "ps.mprime_ctrl stations must be in (0, 1)");
         if (i > 0) require(p.ps.mprime_ctrl[i] > p.ps.mprime_ctrl[i - 1], "ps.mprime_ctrl must increase");
     }
+    if (p.ps.mode == PsMode::DirectOffsets)
+        require(p.ps.offsets.size() == p.ps.mprime_ctrl.size(), "direct offsets: ps.offsets needs one offset per PS station");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -206,14 +211,18 @@ void Profile2D::build()
     if (!(span_ps > 1e-12)) throw std::invalid_argument("Profile2D: P_LE_PS and P_TE_PS coincide");
     std::vector<Vec2> ctrl = {le_.p_ps, le_.p_ps + p.ps.handle_le_frac * span_ps * v_le_ps};
     xi_ctrl_.clear();
+    ps_offsets_.clear();
     ps_free_.clear();
     for (double mp : p.ps.mprime_ctrl) {
         const double u = ss_u_at_mprime(mp);
         const double xi = std::clamp(xi_of_u(u), 1e-6, 1.0 - 1e-6);
         const auto d = ss_.derivs(u, 1);
         const Vec2 n = right_normal(unit<2>(d[1]));  // toward the pressure side
-        const Vec2 q = d[0] + thickness_law(xi, p.thickness, xi_max_) * n;
+        // the only difference between the PS modes: the source of the normal offset d_k
+        const double dk = p.ps.mode == PsMode::DirectOffsets ? p.ps.offsets[xi_ctrl_.size()] : thickness_law(xi, p.thickness, xi_max_);
+        const Vec2 q = d[0] + dk * n;
         xi_ctrl_.push_back(xi);
+        ps_offsets_.push_back(dk);
         ps_free_.push_back(q);
         ctrl.push_back(q);
     }
@@ -421,7 +430,8 @@ ThicknessSample Profile2D::thickness(int n) const
         out.xi.push_back(xi);
         out.mprime.push_back(d[0].x());
         out.measured.push_back(best);
-        out.law.push_back(thickness_law(xi, params_.thickness, xi_max_));
+        // the law is the active construction only in ThicknessLaw mode
+        out.law.push_back(params_.ps.mode == PsMode::ThicknessLaw ? thickness_law(xi, params_.thickness, xi_max_) : kNaN);
     }
     return out;
 }

@@ -63,6 +63,11 @@ public:
     /// evaluating the law (geometry kept); to ThicknessLaw by fitting the law (fit_law) or with
     /// the stored law values.  The selector's own path asks the user first (requestPsMode).
     void applyPsMode(BladeGen::Profile::PsMode m, bool fit_law);
+    /// The PS & Thickness tab's status line (a refused drag, a refused edit, a conversion).
+    void showPsStatus(const QString& text, bool error);
+    /// Self-test: answer the Offsets -> Law dialog without showing it (0 fit the law, 1 the stored
+    /// law values, 2 cancel; -1 ask the user, the default).
+    void setPsModeDialogAnswer(int a) { dialog_answer_ = a; }
 
 signals:
     void designChanged();
@@ -118,6 +123,9 @@ private:
     /// The selector asks for another construction method: Law -> Offsets converts (geometry kept);
     /// Offsets -> Law asks the user (fit the law, or the stored law values; the geometry may change).
     void requestPsMode(BladeGen::Profile::PsMode m);
+    /// Empty when the edit before -> after passes the geometry checks (new errors only), else why not.
+    [[nodiscard]] static std::string geometryProblem(const BladeGen::Profile::ProfileParams& before, const BladeGen::Profile::ProfileParams& after);
+    int dialog_answer_ = -1;
     [[nodiscard]] QString physicalUnavailable() const;  ///< why the physical thickness cannot be solved for (empty: it can)
     void refreshPhysical();
     void solvePhysical();

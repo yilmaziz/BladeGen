@@ -61,6 +61,12 @@ struct SsFoot
 
 [[nodiscard]] SsFoot project_onto_suction_side(const Profile2D& prof, const Math::Vec2& P);
 
+/// The acceptance checks of the physical solve (physical_geometry_errors: the profile builds,
+/// no Severity::Error, inscribed thickness > 0, no crossing of the densely sampled loop) applied
+/// to an edit: the error codes `after` has and `before` has not (an edit may repair, not break).
+/// Empty: the edit is acceptable.
+[[nodiscard]] std::vector<std::string> new_geometry_errors(const ProfileParams& before, const ProfileParams& after);
+
 /// Empty when the PS stations increase with at least `min_gap` between neighbours and stay in
 /// [lo, hi]; otherwise why not.
 [[nodiscard]] std::string ps_station_problem(const std::vector<double>& st, double min_gap = 0.01, double lo = 0.02, double hi = 0.98);

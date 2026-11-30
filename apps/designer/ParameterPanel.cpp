@@ -753,9 +753,14 @@ QWidget* ParameterPanel::psThicknessPage(QWidget* parent)
                 // a direct-offset station keeps its offset; ordering and spacing are kept, not clamped
                 auto st = c;
                 st[static_cast<std::size_t>(i)] = x;
-                const auto why = Profile::ps_station_problem(st);
+                auto why = Profile::ps_station_problem(st);
+                if (why.empty()) {
+                    auto trial = layer().custom;
+                    trial.ps.mprime_ctrl = st;
+                    why = geometryProblem(layer().custom, trial);
+                }
                 if (!why.empty()) {
-                    ps_status_->setText(QString("<span style='color:#c0392b'>refused: %1</span>").arg(QString::fromStdString(why)));
+                    showPsStatus("refused: " + QString::fromStdString(why), true);
                     k->setValue(c[static_cast<std::size_t>(i)]);
                     return;
                 }
@@ -766,7 +771,7 @@ QWidget* ParameterPanel::psThicknessPage(QWidget* parent)
         });
         auto* d = new QDoubleSpinBox(fb);
         d->setObjectName(QString("ps_offset_%1").arg(i + 1));
-        d->setRange(-0.5, 0.5);
+        d->setRange(-1.0, 1.0);  // widened to any stored value (refreshPsOffsets): never clamped
         d->setDecimals(6);
         d->setSingleStep(0.0005);
         d->setKeyboardTracking(false);
@@ -777,7 +782,17 @@ QWidget* ParameterPanel::psThicknessPage(QWidget* parent)
             if (syncing_) return;
             auto& p = layer().custom;
             if (p.ps.mode != Profile::PsMode::DirectOffsets || ui >= p.ps.offsets.size()) return;
-            p.ps.offsets[ui] = x;  // its station stays; no other point moves
+            auto trial = p;
+            trial.ps.offsets[ui] = x;  // its station stays; no other point moves
+            const auto why = geometryProblem(p, trial);
+            if (!why.empty()) {
+                showPsStatus("refused: " + QString::fromStdString(why), true);
+                const QSignalBlocker b(ps_off_[ui]);
+                ps_off_[ui]->setValue(p.ps.offsets[ui]);
+                return;
+            }
+            ps_status_->clear();
+            p = trial;
             changed();
         });
     }
@@ -852,6 +867,7 @@ void ParameterPanel::refreshPsOffsets()
         sb->setEnabled(i < d.size());
         if (i >= d.size() || typing) continue;
         const QSignalBlocker b(sb);
+        if (d[i] < sb->minimum() || d[i] > sb->maximum()) sb->setRange(std::min(sb->minimum(), d[i]), std::max(sb->maximum(), d[i]));
         sb->setValue(d[i]);
     }
 }
@@ -860,18 +876,26 @@ void ParameterPanel::requestPsMode(Profile::PsMode m)
 {
     auto& l = layer();
     if (!l.uses_custom() || l.custom.ps.mode == m) return;
+    cancelPhysicalEdit();  // a pending physical edit must not solve while the dialog is open
     if (m == Profile::PsMode::DirectOffsets) {
         applyPsMode(m, false);
         return;
     }
     // Offsets -> Law: no exact reverse; the user chooses, and the geometry may change
-    Profile::LawFit fit;
+    bool fit_ok = false;
     QString fit_text;
     try {
-        fit = Profile::fit_law_to_direct_offsets(l.custom);
-        fit_text = QString::fromStdString(fit.message);
+        fit_text = QString::fromStdString(Profile::fit_law_to_direct_offsets(l.custom).message);
+        fit_ok = true;
     } catch (const std::exception& e) {
         fit_text = QString("the law cannot be fitted: %1").arg(e.what());
+    }
+    if (dialog_answer_ >= 0) {  // self-test: the answer without the modal dialog
+        const int a = dialog_answer_;
+        if (a == 0 && fit_ok) applyPsMode(m, true);
+        else if (a == 1) applyPsMode(m, false);
+        else updatePsModeUi();
+        return;
     }
     QMessageBox box(QMessageBox::Warning, "Thickness Law", "Switching to the thickness law may change the geometry.", QMessageBox::NoButton, this);
     box.setInformativeText(QString("Fit the law to the current offsets (%1), or use the stored law parameters (the offsets are set by the law "
@@ -879,8 +903,9 @@ void ParameterPanel::requestPsMode(Profile::PsMode m)
     auto* b_fit = box.addButton("Fit the law to the offsets", QMessageBox::AcceptRole);
     auto* b_old = box.addButton("Use the stored law parameters", QMessageBox::DestructiveRole);
     box.addButton(QMessageBox::Cancel);
+    b_fit->setEnabled(fit_ok);
     box.exec();
-    if (box.clickedButton() == b_fit && fit.params.ps.mode == Profile::PsMode::ThicknessLaw) applyPsMode(m, true);
+    if (box.clickedButton() == b_fit && fit_ok) applyPsMode(m, true);
     else if (box.clickedButton() == b_old) applyPsMode(m, false);
     else updatePsModeUi();  // cancelled: the selector shows the layer's mode again
 }
@@ -894,10 +919,16 @@ void ParameterPanel::applyPsMode(Profile::PsMode m, bool fit_law)
         l.custom = Profile::law_to_direct_offsets(l.custom);
         msg = "<span style='color:#1e8449'>Direct offsets from the thickness law: the geometry is unchanged.</span>";
     } else if (fit_law) {
-        const auto fit = Profile::fit_law_to_direct_offsets(l.custom);
-        l.custom = fit.params;
-        msg = QString("<span style='color:%1'>Thickness law fitted to the offsets: %2.</span>")
-                  .arg(fit.converged ? "#1e8449" : "#b9770e", QString::fromStdString(fit.message));
+        try {
+            const auto fit = Profile::fit_law_to_direct_offsets(l.custom);
+            l.custom = fit.params;
+            msg = QString("<span style='color:%1'>Thickness law fitted to the offsets: %2.</span>")
+                      .arg(fit.converged ? "#1e8449" : "#b9770e", QString::fromStdString(fit.message));
+        } catch (const std::exception& e) {
+            showPsStatus(QString("the law cannot be fitted (%1): the layer stays in Direct Offsets").arg(e.what()), true);
+            updatePsModeUi();
+            return;
+        }
     } else {
         l.custom.ps.mode = Profile::PsMode::ThicknessLaw;
         msg = "<span style='color:#b9770e'>Thickness law with its stored parameters: the geometry may have changed.</span>";
@@ -905,6 +936,24 @@ void ParameterPanel::applyPsMode(Profile::PsMode m, bool fit_law)
     sync();  // also cancels a pending physical edit
     ps_status_->setText(msg);
     changed();
+}
+
+void ParameterPanel::showPsStatus(const QString& text, bool error)
+{
+    if (ps_status_) ps_status_->setText(QString("<span style='color:%1'>%2</span>").arg(error ? "#c0392b" : "#1e8449", text.toHtmlEscaped()));
+}
+
+std::string ParameterPanel::geometryProblem(const Profile::ProfileParams& before, const Profile::ProfileParams& after)
+{
+    try {
+        const auto errs = Profile::new_geometry_errors(before, after);
+        if (errs.empty()) return {};
+        std::string s = "the profile would fail the geometry checks (";
+        for (std::size_t i = 0; i < errs.size(); ++i) s += (i ? ", " : "") + errs[i];
+        return s + ")";
+    } catch (const std::exception& e) {
+        return std::string("the profile cannot be built (") + e.what() + ")";
+    }
 }
 
 QString ParameterPanel::physicalUnavailable() const

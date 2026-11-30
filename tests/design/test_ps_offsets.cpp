@@ -12,6 +12,7 @@
 #include <Eigen/Dense>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -285,4 +286,24 @@ TEST_CASE("ps modes: design files: v3 round trip, v2 files in law mode, unknown 
     auto pj = IO::to_json(preset());
     pj.erase("ps.mode");
     CHECK(IO::profile_from_json(pj).ps.mode == PsMode::ThicknessLaw);
+}
+
+TEST_CASE("ps modes: the geometry acceptance of an edit reports only the errors it introduces", "[psmode]")
+{
+    const auto q = law_to_direct_offsets(preset());
+    auto ok = q;
+    ok.ps.offsets[1] += 0.002;
+    CHECK(new_geometry_errors(q, ok).empty());
+    auto neg = q;
+    neg.ps.offsets[1] = -0.01;  // the control point on the other side of the SS
+    const auto e = new_geometry_errors(q, neg);
+    CHECK_FALSE(e.empty());
+    CHECK(std::find(e.begin(), e.end(), "ps_offset") != e.end());
+    // repairing an already invalid profile is allowed: no new error
+    auto fix = neg;
+    fix.ps.offsets[1] = q.ps.offsets[1];
+    CHECK(new_geometry_errors(neg, fix).empty());
+    auto still = neg;
+    still.ps.offsets[0] += 0.001;  // the old error stays, nothing new
+    CHECK(new_geometry_errors(neg, still).empty());
 }

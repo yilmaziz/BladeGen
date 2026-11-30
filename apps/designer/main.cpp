@@ -640,6 +640,54 @@ int main(int argc, char** argv)
                 }
                 settle();
             }
+            // 10b. a drag whose intermediate move is accepted and whose release is refused: the
+            //      geometry keeps the last accepted state and the station knobs show it; the reason is shown
+            {
+                Designer::Knob* st2 = nullptr;
+                for (auto* kn : w.findChildren<Designer::Knob*>())
+                    for (auto* lab : kn->findChildren<QLabel*>())
+                        if (lab->text() == "point 2") st2 = kn;
+                const BladeGen::Profile::Profile2D pb(lay.custom);
+                const auto Dm = pb.suction_side().derivs(pb.ss_u_at_mprime(0.52), 1);
+                const BladeGen::Math::Vec2 Pm = Dm[0] + 0.06 * BladeGen::Math::right_normal(BladeGen::Math::unit<2>(Dm[1]));
+                v->simulateDragMove(Designer::ContentView::kPsHandle + 3, QPointF(Pm.x(), Pm.y()), false);  // accepted
+                v->simulateDragMove(Designer::ContentView::kPsHandle + 3, QPointF(-0.3, 0.0), true);        // release: refused
+                QApplication::processEvents();
+                if (!st2 || std::abs(lay.custom.ps.mprime_ctrl[1] - Dm[0].x()) > 1e-9 || std::abs(st2->value() - lay.custom.ps.mprime_ctrl[1]) > 1e-4 ||
+                    !ps_status->text().contains("drag refused")) {
+                    std::fprintf(stderr, "self-test: after a refused drag release the knobs do not show the geometry (knob %g, station %g; %s)\n",
+                                 st2 ? st2->value() : -1.0, lay.custom.ps.mprime_ctrl[1], qPrintable(ps_status->text()));
+                    return 46;
+                }
+                settle();
+            }
+            // 10c. a negative offset typed into the field: refused, the field restored
+            {
+                const auto prev = lay.custom;
+                (void)focus(f_d2);
+                type_enter(f_d2, -0.01);
+                if (lay.custom.ps.offsets != prev.ps.offsets || !ps_status->text().contains("refused") ||
+                    std::abs(f_d2->value() - prev.ps.offsets[1]) > 1e-6) {
+                    std::fprintf(stderr, "self-test: a negative offset was not refused (%g; %s)\n", lay.custom.ps.offsets[1], qPrintable(ps_status->text()));
+                    return 47;
+                }
+                f_d2->clearFocus();
+                settle();
+            }
+            // 10d. a drag of a free PS point across the SS: refused, the profile unchanged
+            {
+                const auto prev = lay.custom;
+                const BladeGen::Profile::Profile2D pb(prev);
+                const auto Dx = pb.suction_side().derivs(pb.ss_u_at_mprime(prev.ps.mprime_ctrl[1]), 1);
+                const BladeGen::Math::Vec2 Px = Dx[0] - 0.02 * BladeGen::Math::right_normal(BladeGen::Math::unit<2>(Dx[1]));
+                v->simulateDrag(Designer::ContentView::kPsHandle + 3, QPointF(Px.x(), Px.y()));
+                QApplication::processEvents();
+                if (lay.custom.ps.offsets != prev.ps.offsets || lay.custom.ps.mprime_ctrl != prev.ps.mprime_ctrl || !ps_status->text().contains("drag refused")) {
+                    std::fprintf(stderr, "self-test: a drag across the SS was not refused (d %g; %s)\n", lay.custom.ps.offsets[1], qPrintable(ps_status->text()));
+                    return 48;
+                }
+                settle();
+            }
             // the thickness and section views in Direct Offsets mode (no law curve; the offsets as markers)
             v->layer = k;
             for (const auto view : {Designer::Content::ThicknessCurrent, Designer::Content::ProfileSection}) {
@@ -655,7 +703,20 @@ int main(int argc, char** argv)
             // 11. back to the law by fitting it to the offsets (the selector asks; the panel call does not)
             {
                 const auto d_before = lay.custom.ps.offsets;
-                panel->applyPsMode(PsMode::ThicknessLaw, true);
+                // the selector's dialog path, answered by the test hook: cancel keeps Direct Offsets ...
+                panel->setPsModeDialogAnswer(2);
+                psmode->setCurrentIndex(0);
+                QApplication::processEvents();
+                if (lay.custom.ps.mode != PsMode::DirectOffsets || psmode->currentIndex() != 1) {
+                    panel->setPsModeDialogAnswer(-1);
+                    std::fprintf(stderr, "self-test: cancelling the Offsets -> Law dialog changed the mode\n");
+                    return 49;
+                }
+                // ... and "fit the law" returns to the law
+                panel->setPsModeDialogAnswer(0);
+                psmode->setCurrentIndex(0);
+                QApplication::processEvents();
+                panel->setPsModeDialogAnswer(-1);
                 settle();
                 const auto d_after = BladeGen::Profile::ps_offsets(lay.custom);
                 double dev = 0.0;

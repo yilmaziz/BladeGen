@@ -246,6 +246,7 @@ void ContentView::dragControlPoint(int id, QPointF q, bool done)
     auto& lay = s_.design.layers[static_cast<std::size_t>(k)];
     if (!lay.uses_custom()) return;
     auto& p = lay.custom;
+    QString refused;  // why this move is refused (the last accepted state stays)
     try {
         const Profile::Profile2D prof(p);
         const Math::Vec2 P(q.x(), q.y());
@@ -276,19 +277,33 @@ void ContentView::dragControlPoint(int id, QPointF q, bool done)
             } else if (i >= 2 && i <= n - 3 && p.ps.mode == Profile::PsMode::DirectOffsets) {
                 // a free PS point in direct-offset mode: both cursor coordinates count; the foot point
                 // on the SS gives its station m' = S_x(u) and its normal offset d = (P - S(u)) . n(u).
-                // An ambiguous or end projection, or a station that breaks the ordering or spacing,
-                // is refused (the point stays); the other points do not move
+                // An ambiguous or end projection, a station that breaks the ordering or spacing, or a
+                // profile that fails the solver's geometry checks (negative offset, crossing, ...) is
+                // refused: the point stays at its last valid position; the other points do not move
                 const auto j = static_cast<std::size_t>(i - 2);
                 const auto f = Profile::project_onto_suction_side(prof, P);
-                if (!f.ok || j >= p.ps.mprime_ctrl.size() || j >= p.ps.offsets.size()) return;
                 auto st = p.ps.mprime_ctrl;
-                st[j] = f.mprime;
-                if (!Profile::ps_station_problem(st).empty()) return;
-                auto trial = p;
-                trial.ps.mprime_ctrl = st;
-                trial.ps.offsets[j] = f.offset;
-                const Profile::Profile2D check(trial);  // throws on an invalid profile: refused below
-                p = trial;
+                if (!f.ok) {
+                    refused = QString::fromStdString(f.why);
+                } else if (j < st.size() && j < p.ps.offsets.size()) {
+                    st[j] = f.mprime;
+                    const auto why = Profile::ps_station_problem(st);
+                    if (!why.empty()) {
+                        refused = QString::fromStdString(why);
+                    } else {
+                        auto trial = p;
+                        trial.ps.mprime_ctrl = st;
+                        trial.ps.offsets[j] = f.offset;
+                        const auto errs = Profile::new_geometry_errors(p, trial);
+                        if (!errs.empty()) {
+                            QStringList e;
+                            for (const auto& x : errs) e << QString::fromStdString(x);
+                            refused = "the profile would fail the geometry checks (" + e.join(", ") + ")";
+                        } else {
+                            p = trial;
+                        }
+                    }
+                }
             } else if (i >= 2 && i <= n - 3) {
                 // a free PS point sits at the law thickness below the SS point of its station:
                 // dragging moves the station (keeping the point's x offset from it)
@@ -301,8 +316,15 @@ void ContentView::dragControlPoint(int id, QPointF q, bool done)
                 }
             }
         }
-    } catch (const std::exception&) {
-        return;  // an invalid intermediate profile: keep the last valid parameters
+    } catch (const std::exception& e) {
+        refused = QString("the profile cannot be built (%1)").arg(e.what());  // keep the last valid parameters
+    }
+    if (!refused.isEmpty()) {
+        // the release of a refused drag still ends the drag: the panel follows the last accepted
+        // state (intermediate moves may have been accepted), and the reason is shown
+        if (done) emit designEdited(true);
+        emit dragRefused("drag refused: " + refused);
+        return;
     }
     emit designEdited(done);
 }

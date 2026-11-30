@@ -1,6 +1,7 @@
 #include "profile/PsOffsets.hpp"
 
 #include "math/Numerics.hpp"
+#include "profile/PhysicalThickness.hpp"
 #include "profile/Profile2D.hpp"
 
 #include <Eigen/Dense>
@@ -164,6 +165,17 @@ SsFoot project_onto_suction_side(const Profile2D& prof, const Math::Vec2& P)
     out.mprime = d[0].x();
     out.offset = (P - d[0]).dot(nrm);
     out.ok = true;
+    return out;
+}
+
+std::vector<std::string> new_geometry_errors(const ProfileParams& before, const ProfileParams& after)
+{
+    const auto ea = physical_geometry_errors(after);
+    if (ea.empty()) return {};
+    const auto eb = physical_geometry_errors(before);
+    std::vector<std::string> out;
+    for (const auto& e : ea)
+        if (std::find(eb.begin(), eb.end(), e) == eb.end()) out.push_back(e);
     return out;
 }
 

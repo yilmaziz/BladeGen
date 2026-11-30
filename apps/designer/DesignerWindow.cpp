@@ -200,6 +200,7 @@ ContentView* DesignerWindow::addView(Content c)
     connect(v, &ContentView::titleChanged, sub, &QMdiSubWindow::setWindowTitle);
     connect(v, &ContentView::newViewWanted, this, [this](Content cc) { addView(cc); });
     connect(v, &ContentView::meshPointsWanted, this, &DesignerWindow::meshPointsDialog);
+    connect(v, &ContentView::dragRefused, this, [this](const QString& why) { panel_->showPsStatus(why, true); });
     connect(v, &ContentView::designEdited, this, [this](bool done) {
         dirty_ = true;
         updateTitle();

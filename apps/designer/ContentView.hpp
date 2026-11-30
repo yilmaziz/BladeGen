@@ -75,6 +75,8 @@ public:
     static constexpr int kSsHandle = 1000, kPsHandle = 2000;
     /// As if the user dragged control point `id` to p (self-test).
     void simulateDrag(int id, QPointF p) { dragControlPoint(id, p, true); }
+    /// One move of a drag (done = false) or its release (done = true) (self-test).
+    void simulateDragMove(int id, QPointF p, bool done) { dragControlPoint(id, p, done); }
     /// 3D Solid: every blade around the annulus (else one blade on one pitch of the walls).
     void setAnnulus(bool on);
     /// 3D Solid: the exact OCCT solid (trimmed B-spline solid, built on a worker thread in about
@@ -97,6 +99,8 @@ signals:
     void titleChanged(const QString& t);
     /// The view changed the design (a dragged control point); `done` on release.
     void designEdited(bool done);
+    /// A control-point move was refused (the last accepted state stays): why.
+    void dragRefused(const QString& why);
 
 private:
     void showMenu(const QPoint& global);

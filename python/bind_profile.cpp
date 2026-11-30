@@ -62,6 +62,9 @@ void bind_profile(py::module_& m)
         .value("Fair", ConnectorMode::Fair)
         .value("C2Parametric", ConnectorMode::C2Parametric)
         .value("G2Legacy", ConnectorMode::G2Legacy);
+    py::enum_<PsMode>(m, "PsMode", "Where the normal offsets of the free PS control points come from")
+        .value("ThicknessLaw", PsMode::ThicknessLaw)
+        .value("DirectOffsets", PsMode::DirectOffsets);
 
     py::class_<EdgeParams>(m, "EdgeParams", "Leading- or trailing-edge family")
         .def(py::init<>())
@@ -91,7 +94,9 @@ void bind_profile(py::module_& m)
         .def(py::init<>())
         .def_readwrite("handle_le_frac", &PressureSideParams::handle_le_frac)
         .def_readwrite("handle_te_frac", &PressureSideParams::handle_te_frac)
-        .def_readwrite("mprime_ctrl", &PressureSideParams::mprime_ctrl);
+        .def_readwrite("mprime_ctrl", &PressureSideParams::mprime_ctrl)
+        .def_readwrite("mode", &PressureSideParams::mode)
+        .def_readwrite("offsets", &PressureSideParams::offsets);
 
     py::class_<ProfileParams>(m, "ProfileParams", "All parameters of one blade profile (unstaggered, chord = 1)")
         .def(py::init<>())
@@ -112,6 +117,8 @@ void bind_profile(py::module_& m)
             for (const auto& i : param_table()) d[py::str(i.name)] = get_param(p, i.name);
             d["connector"] = to_string(p.connector);
             d["ps.mprime_ctrl"] = p.ps.mprime_ctrl;
+            d["ps.mode"] = to_string(p.ps.mode);
+            d["ps.offsets"] = p.ps.offsets;
             d["thickness.enforce_c1"] = p.thickness.enforce_c1;
             return d;
         })
@@ -121,6 +128,8 @@ void bind_profile(py::module_& m)
                 const auto k = py::cast<std::string>(item.first);
                 if (k == "connector") p.connector = connector_mode_from_string(py::cast<std::string>(item.second));
                 else if (k == "ps.mprime_ctrl") p.ps.mprime_ctrl = py::cast<std::vector<double>>(item.second);
+                else if (k == "ps.mode") p.ps.mode = ps_mode_from_string(py::cast<std::string>(item.second));  // unknown modes throw
+                else if (k == "ps.offsets") p.ps.offsets = py::cast<std::vector<double>>(item.second);
                 else if (k == "thickness.enforce_c1") p.thickness.enforce_c1 = py::cast<bool>(item.second);
                 else set_param(p, k, py::cast<double>(item.second));
             }

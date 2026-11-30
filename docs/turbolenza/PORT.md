@@ -285,7 +285,8 @@ surface with the recovered W_m of each wall node and the common cos sum of the T
 is of the wall angle from the meridional direction (the reading that reduces to W~ = W at
 beta0 = beta1); Eq. 13-57 takes W~0 - W~1; the residual and eps_K use W~ too, so the fixed point is
 W~0 = W~1, i.e. W0 (3 c0 + c1) = W1 (c0 + 3 c1) with wall tangency. `Kutta.hpp` has the details.
-The general-mesh solve (`GeneralSolver`) refuses `Averaged`. The designer window has no control for it.
+The general-mesh solve (`GeneralSolver`) refuses `Averaged`. The designer selects it under "Kutta
+condition"; the run report and `run_summary.json` (`kutta_te`) show both forms at the TE station.
 
 ## Build and test (Windows, the `bladegen` conda env)
 

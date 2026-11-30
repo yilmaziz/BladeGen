@@ -10,11 +10,19 @@
 //               very_coarse mesh, runs a short solve (20 passes), opens the post-processing
 //               views and saves their PNGs and the exported run into out_dir
 #include "DesignerWindow.hpp"
+#include "ParameterPanel.hpp"
+#include "design/BladeDesign.hpp"
+#include "profile/PhysicalThickness.hpp"
 #include "OcctView.hpp"
 #include "turbolenza/TurbolenzaWindow.hpp"
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QElapsedTimer>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QMdiSubWindow>
 #include <QSet>
@@ -344,6 +352,140 @@ int main(int argc, char** argv)
                 }
             }
             w.gridLayout(6);
+        }
+        // the Thickness tab's Physical mode, driven through the real widgets (offscreen): an edit
+        // committed with Enter solves, an arrow step solves once after its debounce, a refused edit
+        // keeps the parameters, a control-point drag never solves, Control points is unchanged
+        {
+            auto& des = w.session().design;
+            const int k = w.session().active_layer;
+            const auto saved = des.layers[static_cast<std::size_t>(k)];
+            {
+                auto pl = BladeGen::Design::dunavant_naca65_12a10_layer();
+                pl.name = saved.name;
+                pl.span = saved.span;
+                des.layers[static_cast<std::size_t>(k)] = pl;
+            }
+            auto* panel = w.findChild<Designer::ParameterPanel*>();
+            auto* tmode = w.findChild<QComboBox*>("thickness_mode");
+            auto* f_t = w.findChild<QDoubleSpinBox*>("phys_t_max");
+            auto* f_x = w.findChild<QDoubleSpinBox*>("phys_x_max");
+            auto* f_le = w.findChild<QDoubleSpinBox*>("phys_t_le");
+            auto* status = w.findChild<QLabel*>("phys_status");
+            if (!panel || !tmode || !f_t || !f_x || !f_le || !status) {
+                std::fprintf(stderr, "self-test: the Physical thickness widgets were not found\n");
+                return 24;
+            }
+            panel->sync();
+            w.submit();
+            w.settle();
+            auto& lay = des.layers[static_cast<std::size_t>(k)];
+            auto measure = [&] { return BladeGen::Profile::measure_physical_thickness(lay.custom, 0.10, 0.90); };
+            auto commit = [&](QDoubleSpinBox* sb, double value) {  // type the value and press Enter
+                auto* le = sb->findChild<QLineEdit*>();
+                le->selectAll();
+                le->setText(QString::number(value, 'f', 6));
+                QKeyEvent ev(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(sb, &ev);
+                QApplication::processEvents();
+            };
+            auto wait = [](int ms) {
+                QElapsedTimer t;
+                t.start();
+                while (t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
+            };
+            tmode->setCurrentIndex(1);
+            QApplication::processEvents();
+            const auto m0 = measure();
+            const auto th0 = lay.custom.thickness;
+            if (std::abs(f_t->value() - m0.t_max) > 1e-6 || std::abs(f_x->value() - m0.x_max) > 1e-5 || !f_le->isReadOnly()) {
+                std::fprintf(stderr, "self-test: the Physical fields do not show the achieved values (%g vs %g)\n", f_t->value(), m0.t_max);
+                return 25;
+            }
+            // 1. Enter on t*_max
+            commit(f_t, 0.095);
+            const auto m1 = measure();
+            const auto th1 = lay.custom.thickness;
+            if (th1.t_max == th0.t_max || std::abs(m1.t_max - 0.095) > 1e-6 || std::abs(m1.x_max - m0.x_max) > 1e-4 ||
+                std::abs(f_t->value() - m1.t_max) > 1e-6 || !status->text().contains("converged")) {
+                std::fprintf(stderr, "self-test: the Physical edit t*_max = 0.095 did not solve (t*_max %g, x*_max %g; %s)\n", m1.t_max, m1.x_max,
+                             qPrintable(status->text()));
+                return 26;
+            }
+            w.submit();
+            w.settle();
+            // 2. two arrow steps on x*_max: one solve after the debounce, to x*_max + 2 steps
+            const double x_target = std::round((f_x->value() + 2.0 * f_x->singleStep()) * 1e5) / 1e5;
+            for (int i = 0; i < 2; ++i) {
+                QKeyEvent ev(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+                QApplication::sendEvent(f_x, &ev);
+                QApplication::processEvents();
+            }
+            if (lay.custom.thickness.mprime_max != th1.mprime_max) {
+                std::fprintf(stderr, "self-test: an arrow step solved before its debounce\n");
+                return 27;
+            }
+            wait(900);
+            const auto m2 = measure();
+            if (std::abs(m2.x_max - x_target) > 1e-4 || std::abs(m2.t_max - 0.095) > 1e-6) {
+                std::fprintf(stderr, "self-test: the arrow steps did not solve to x*_max %g (got %g; %s)\n", x_target, m2.x_max, qPrintable(status->text()));
+                return 28;
+            }
+            w.submit();
+            w.settle();
+            // 3. a refused edit keeps the parameters
+            const auto before_refusal = BladeGen::Profile::to_vector(lay.custom);
+            commit(f_t, 0.5);
+            if (BladeGen::Profile::to_vector(lay.custom) != before_refusal || !status->text().contains("refused") ||
+                std::abs(f_t->value() - m2.t_max) > 1e-6) {
+                std::fprintf(stderr, "self-test: the unreachable edit t*_max = 0.5 changed the profile or was not reported (%s)\n",
+                             qPrintable(status->text()));
+                return 29;
+            }
+            // 4. a control-point drag in Physical mode moves the SS only and never solves
+            const auto th_drag = lay.custom.thickness;
+            const QString st_drag = status->text();
+            v->layer = k;
+            v->setContent(Designer::Content::ProfileSection);
+            v->simulateDrag(Designer::ContentView::kSsHandle + 2, QPointF(lay.custom.ss.ctrl2_mprime + 0.01, lay.custom.ss.ctrl2_theta));
+            w.submit();
+            w.settle();
+            if (lay.custom.thickness.t_max != th_drag.t_max || lay.custom.thickness.mprime_max != th_drag.mprime_max ||
+                lay.custom.thickness.t_le != th_drag.t_le || lay.custom.thickness.t_te != th_drag.t_te || status->text() != st_drag) {
+                std::fprintf(stderr, "self-test: a control-point drag in Physical mode changed the thickness parameters or solved\n");
+                return 30;
+            }
+            if (std::abs(f_t->value() - measure().t_max) > 1e-6) {
+                std::fprintf(stderr, "self-test: the Physical fields did not follow the drag\n");
+                return 31;
+            }
+            // 5. Control points: the six knobs editable again and showing the raw values
+            tmode->setCurrentIndex(0);
+            QApplication::processEvents();
+            int knobs = 0;
+            for (auto* lab : w.findChildren<QLabel*>()) {
+                if (!lab->toolTip().startsWith("thickness.")) continue;
+                auto* kn = qobject_cast<Designer::Knob*>(lab->parentWidget());
+                if (!kn) continue;
+                ++knobs;
+                const double raw = BladeGen::Profile::get_param(lay.custom, lab->toolTip().toStdString());
+                if (!kn->isEnabled() || std::abs(kn->value() - raw) > 1e-4) {
+                    std::fprintf(stderr, "self-test: Control points: %s knob %s (%g vs %g)\n", qPrintable(lab->toolTip()),
+                                 kn->isEnabled() ? "wrong" : "disabled", kn->value(), raw);
+                    return 32;
+                }
+            }
+            if (knobs < 6) {
+                std::fprintf(stderr, "self-test: Control points: %d thickness knobs found\n", knobs);
+                return 33;
+            }
+            std::printf("self-test: Physical thickness mode: Enter edit, debounced arrow steps, refusal, drag and Control points OK "
+                        "(t*_max %.6f at x*_max %.5f)\n", measure().t_max, measure().x_max);
+            des.layers[static_cast<std::size_t>(k)] = saved;
+            panel->sync();
+            v->setContent(Designer::Content::BladeToBlade);
+            w.submit();
+            w.settle();
         }
         if (auto* box = w.findChild<QToolBox*>()) {  // the meridional page (re-stagger inputs)
             const int page = box->currentIndex();

@@ -290,6 +290,11 @@ void DesignerWindow::showThicknessAndSection()
     right->showNormal();
     left->setGeometry(0, 0, half, a.height());
     right->setGeometry(half, 0, a.width() - half, a.height());
+    // the thickness over the chord-frame x/c, the coordinate of the Physical mode and of the section view
+    if (auto* v = qobject_cast<ContentView*>(left->widget())) {
+        v->haxis = HAxis::ChordFraction;
+        v->refresh(true);
+    }
     left->raise();
     right->raise();
     mdi_->setActiveSubWindow(right);

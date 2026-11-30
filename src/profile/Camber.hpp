@@ -35,6 +35,9 @@ struct CamberLine
     std::vector<double> angle_deg;  ///< slope angle atan2(dy, dx) of the camber line [deg]
     double max_thickness = 0.0;
     double max_thickness_x = 0.0;   ///< chordwise position (x) of the maximum
+    /// x of the first / last genuine inscribed circle: between them the thickness interpolates the
+    /// measured circles; outside (the nose regions) it is a linear ramp to 0 at the LE / TE point.
+    double circle_x_first = 0.0, circle_x_last = 1.0;
 };
 
 /// Camber line of a profile given its two sides as polylines from the LE point to the

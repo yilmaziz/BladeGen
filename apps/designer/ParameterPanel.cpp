@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QGridLayout>
 #include <QSignalBlocker>
+#include <QTimer>
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -615,50 +616,67 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
     auto* row = new QHBoxLayout;
     row->addWidget(new QLabel("mode:", w));
     thick_mode_ = new QComboBox(w);
+    thick_mode_->setObjectName("thickness_mode");
     thick_mode_->addItems({"Control points", "Physical"});
-    thick_mode_->setToolTip("Control points: the thickness-law knobs (what the design file stores).  Physical: the measured "
-                            "inscribed-circle thickness of the finished profile; the three locked values are solved for.");
+    thick_mode_->setToolTip("Control points: the thickness-law knobs (what the design file stores).  Physical: set the measured "
+                            "maximum thickness of the finished profile and its position; the pressure side changes as little as possible.");
     row->addWidget(thick_mode_, 1);
     v->addLayout(row);
     phys_box_ = new QGroupBox("Physical thickness (inscribed circle, chord frame)", w);
     auto* g = new QGridLayout(phys_box_);
-    const char* labels[4] = {"t*_max / c", "x*_max / c (position)", "t*_LE / c at x/c", "t*_TE / c at x/c"};
-    const char* tips[4] = {"maximum inscribed-circle diameter (parabola vertex through the plotted maximum and its neighbours)",
-                           "position x/c of that maximum (parabola vertex)", "inscribed-circle thickness at the LE-side station",
-                           "inscribed-circle thickness at the TE-side station"};
-    g->addWidget(new QLabel("lock", phys_box_), 0, 0);
-    g->addWidget(new QLabel("station x/c", phys_box_), 0, 3);
+    const char* labels[4] = {"t*_max / c", "x*_max, chord-frame x/c", "t*_LE / c (achieved)", "t*_TE / c (achieved)"};
+    const char* names[4] = {"phys_t_max", "phys_x_max", "phys_t_le", "phys_t_te"};
+    const char* x_tip = "chord-frame position x/c of that maximum (parabola vertex): a target.  The thickness plot's default axis is the "
+                        "meridional chord fraction; the side-by-side button switches it to chord-frame x/c";
+    const char* tips[4] = {"maximum inscribed-circle diameter (parabola vertex through the plotted maximum and its neighbours): a target", x_tip,
+                           "inscribed-circle thickness at the LE-side station (measured, not a target)",
+                           "inscribed-circle thickness at the TE-side station (measured, not a target)"};
+    g->addWidget(new QLabel("station, chord-frame x/c", phys_box_), 0, 2);
     for (int k = 0; k < 4; ++k) {
         const auto uk = static_cast<std::size_t>(k);
-        lock_[uk] = new QCheckBox(phys_box_);
-        lock_[uk]->setChecked(k != 3);
-        lock_[uk]->setToolTip("locked: a target the solve meets.  Exactly three are locked; the fourth shows the achieved value.  "
-                              "With three locked the fourth box is disabled: unlock one first.");
         auto* lab = new QLabel(labels[k], phys_box_);
         lab->setToolTip(tips[k]);
         auto* sb = new QDoubleSpinBox(phys_box_);
+        sb->setObjectName(names[k]);
         sb->setRange(0.0, 1.0);
         sb->setDecimals(k == 1 ? 5 : 6);
         sb->setSingleStep(k == 1 ? 0.005 : 0.0005);
         sb->setKeyboardTracking(false);
+        sb->setSpecialValueText("-");  // the minimum shows as "-" when no value applies (NACA 65 layer)
         sb->setToolTip(tips[k]);
         phys_[uk] = sb;
-        g->addWidget(lock_[uk], k + 1, 0);
-        g->addWidget(lab, k + 1, 1);
-        g->addWidget(sb, k + 1, 2);
-        connect(lock_[uk], &QCheckBox::toggled, this, [this] { updateLocks(); });
-        connect(sb, &QDoubleSpinBox::valueChanged, this, [this, k] {
-            if (!syncing_) solvePhysical(k);
+        g->addWidget(lab, k + 1, 0);
+        g->addWidget(sb, k + 1, 1);
+        if (k >= 2) {
+            sb->setReadOnly(true);
+            sb->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        }
+    }
+    // a committed edit solves: Enter / focus-out at once, an arrow step (or held arrow) once after the last step
+    phys_timer_ = new QTimer(this);
+    phys_timer_->setSingleShot(true);
+    phys_timer_->setInterval(350);
+    connect(phys_timer_, &QTimer::timeout, this, [this] { solvePhysical(); });
+    for (std::size_t k = 0; k < 2; ++k) {
+        connect(phys_[k], &QDoubleSpinBox::valueChanged, this, [this] {
+            if (!syncing_) phys_timer_->start();
+        });
+        connect(phys_[k], &QDoubleSpinBox::editingFinished, this, [this] {
+            if (syncing_) return;
+            phys_timer_->stop();
+            solvePhysical();
         });
     }
     x_le_ = new QDoubleSpinBox(phys_box_);
     x_te_ = new QDoubleSpinBox(phys_box_);
+    x_le_->setObjectName("phys_x_le");
+    x_te_->setObjectName("phys_x_te");
     for (auto* s : {x_le_, x_te_}) {
         s->setRange(0.01, 0.99);
         s->setDecimals(3);
         s->setSingleStep(0.01);
         s->setKeyboardTracking(false);
-        s->setToolTip("station x/c of this thickness (kept for this session, not saved)");
+        s->setToolTip("chord-frame station x/c of this thickness (kept for this session, not saved)");
     }
     x_le_->setValue(0.10);
     x_te_->setValue(0.90);
@@ -666,15 +684,15 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
         connect(s, &QDoubleSpinBox::valueChanged, this, [this] {
             if (!syncing_) refreshPhysical();
         });
-    g->addWidget(x_le_, 3, 3);
-    g->addWidget(x_te_, 4, 3);
+    g->addWidget(x_le_, 3, 2);
+    g->addWidget(x_te_, 4, 2);
     phys_status_ = new QLabel(phys_box_);
+    phys_status_->setObjectName("phys_status");
     phys_status_->setWordWrap(true);
-    g->addWidget(phys_status_, 5, 0, 1, 4);
+    g->addWidget(phys_status_, 5, 0, 1, 3);
     v->addWidget(phys_box_);
     phys_box_->setVisible(false);
     connect(thick_mode_, &QComboBox::currentIndexChanged, this, [this](int i) { setPhysicalMode(i == 1); });
-    updateLocks();
     return w;
 }
 
@@ -688,36 +706,51 @@ void ParameterPanel::setPhysicalMode(bool on)
         k->setToolTip(on ? "set by the Physical mode (switch to Control points to edit it)" : QString());
     }
     if (on) {
-        updateLocks();
+        phys_status_->clear();
         refreshPhysical();
     }
 }
 
-void ParameterPanel::updateLocks()
+QString ParameterPanel::physicalUnavailable() const
 {
-    int n = 0;
-    for (auto* c : lock_) n += c->isChecked() ? 1 : 0;
-    for (std::size_t k = 0; k < 4; ++k) {
-        lock_[k]->setEnabled(n < 3 || lock_[k]->isChecked());
-        phys_[k]->setReadOnly(!lock_[k]->isChecked());
-        phys_[k]->setButtonSymbols(lock_[k]->isChecked() ? QAbstractSpinBox::UpDownArrows : QAbstractSpinBox::NoButtons);
-    }
-    phys_status_->setText(n == 3 ? QString()
-                                 : QString("Lock exactly three values (now %1): the profile has three thickness degrees of freedom.").arg(n));
+    const auto& l = s_.design.layers[static_cast<std::size_t>(std::clamp(s_.active_layer, 0, static_cast<int>(s_.design.layers.size()) - 1))];
+    if (!l.uses_custom()) return "The layer is a NACA 65 section: the Physical mode edits Custom profiles.";
+    if (l.custom.ps.mprime_ctrl.size() != 3)
+        return QString("The profile has %1 PS control stations: the Physical mode needs exactly three.").arg(l.custom.ps.mprime_ctrl.size());
+    return {};
 }
 
 void ParameterPanel::refreshPhysical()
 {
     if (!physical_) return;
-    const auto& l = layer();
-    if (!l.uses_custom()) return;
+    const QString why = physicalUnavailable();
+    for (auto* sb : phys_) sb->setEnabled(why.isEmpty());
+    if (!why.isEmpty()) {
+        for (auto* sb : phys_) {
+            const QSignalBlocker b(sb);
+            sb->setValue(sb->minimum());  // shows "-"
+        }
+        phys_status_->setText(why);
+        return;
+    }
     try {
-        const auto m = Profile::measure_physical_thickness(l.custom, x_le_->value(), x_te_->value());
+        const auto m = Profile::measure_physical_thickness(layer().custom, x_le_->value(), x_te_->value());
         const std::array<double, 4> v = {m.t_max, m.x_max, m.t_le, m.t_te};
         for (std::size_t k = 0; k < 4; ++k) {
+            // a target field being edited (focus, or an arrow step waiting for its commit) keeps its text
+            if (k < 2 && (phys_timer_->isActive() || phys_[k]->hasFocus())) continue;
             const QSignalBlocker b(phys_[k]);
             phys_[k]->setValue(v[k]);
         }
+        shown_ = {std::round(m.t_max * 1e6) / 1e6, std::round(m.x_max * 1e5) / 1e5};  // as the fields round them
+        QStringList notes;
+        if (m.station_in_nose_le)
+            notes << QString("t*_LE: x/c %1 lies in the LE nose (first inscribed circle at x/c %2): a ramp, not a measurement.")
+                         .arg(x_le_->value(), 0, 'f', 3).arg(m.circle_x_first, 0, 'f', 4);
+        if (m.station_in_nose_te)
+            notes << QString("t*_TE: x/c %1 lies in the TE nose (last inscribed circle at x/c %2): a ramp, not a measurement.")
+                         .arg(x_te_->value(), 0, 'f', 3).arg(m.circle_x_last, 0, 'f', 4);
+        if (!notes.isEmpty()) phys_status_->setText("<span style='color:#b9770e'>" + notes.join(" ") + "</span>");
     } catch (const std::exception& e) {
         phys_status_->setText(QString("<span style='color:#c0392b'>cannot measure the profile: %1</span>").arg(e.what()));
     }
@@ -725,27 +758,15 @@ void ParameterPanel::refreshPhysical()
 
 void ParameterPanel::resultUpdated() { refreshPhysical(); }
 
-void ParameterPanel::solvePhysical(int edited)
+void ParameterPanel::solvePhysical()
 {
-    if (!physical_ || !lock_[static_cast<std::size_t>(edited)]->isChecked()) return;
+    if (!physical_ || !physicalUnavailable().isEmpty()) return;
+    // only a changed target solves (a focus-out without an edit, or the debounce after Enter, does not)
+    if (phys_[0]->value() == shown_[0] && phys_[1]->value() == shown_[1]) return;
     auto& l = layer();
-    if (!l.uses_custom()) return;
-    std::array<bool, 4> locked{};
-    int n = 0;
-    for (std::size_t k = 0; k < 4; ++k) {
-        locked[k] = lock_[k]->isChecked();
-        n += locked[k] ? 1 : 0;
-    }
-    if (n != 3) {
-        updateLocks();
-        refreshPhysical();
-        return;
-    }
     Profile::PhysicalThickness t;
     t.t_max = phys_[0]->value();
     t.x_max = phys_[1]->value();
-    t.t_le = phys_[2]->value();
-    t.t_te = phys_[3]->value();
     t.x_le = x_le_->value();
     t.x_te = x_te_->value();
     QElapsedTimer clock;
@@ -754,7 +775,7 @@ void ParameterPanel::solvePhysical(int edited)
     Profile::PhysicalSolveResult r;
     QString error;
     try {
-        r = Profile::solve_physical_thickness(l.custom, t, locked);
+        r = Profile::solve_physical_thickness(l.custom, t);
     } catch (const std::exception& e) {
         error = e.what();
     }
@@ -762,17 +783,20 @@ void ParameterPanel::solvePhysical(int edited)
     if (!error.isEmpty() || !r.converged) {
         // refused: the parameters stay; the fields return to the achieved values
         phys_status_->setText(QString("<span style='color:#c0392b'>%1</span>").arg(error.isEmpty() ? QString::fromStdString(r.message) : error));
+        for (auto* sb : {phys_[0], phys_[1]}) sb->clearFocus();
         refreshPhysical();
         return;
     }
     l.custom = r.params;
-    phys_status_->setText(QString("<span style='color:#1e8449'>%1 (%2 ms)</span>").arg(QString::fromStdString(r.message)).arg(clock.elapsed()));
+    QString msg = QString::fromStdString(r.message) + QString(" (%1 ms)").arg(clock.elapsed());
+    phys_status_->setText(QString("<span style='color:%1'>%2</span>").arg(r.new_warnings.empty() ? "#1e8449" : "#b9770e", msg));
     {
         const bool was = syncing_;
         syncing_ = true;
         for (auto& [name, k] : custom_) k->setValue(Profile::get_param(l.custom, name));
         syncing_ = was;
     }
+    for (auto* sb : {phys_[0], phys_[1]}) sb->clearFocus();
     refreshPhysical();
     changed();
 }

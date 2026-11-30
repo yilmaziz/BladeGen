@@ -22,6 +22,7 @@ class QPushButton;
 class QSlider;
 class QSpinBox;
 class QTabWidget;
+class QTimer;
 class QGroupBox;
 
 namespace Designer {
@@ -100,17 +101,19 @@ private:
     std::vector<Knob*> ps_ctrl_;
     QComboBox* connector_ = nullptr;
     QCheckBox* enforce_c1_ = nullptr;
-    // Thickness tab: Control points (the six raw knobs) or Physical (measured values, three locked)
+    // Thickness tab: Control points (the six raw knobs) or Physical (t*_max and x*_max set, the
+    // smallest PS change; t*_LE / t*_TE measured at the stations)
     QWidget* thicknessModeWidget(QWidget* parent);
     void setPhysicalMode(bool on);
-    void updateLocks();
+    [[nodiscard]] QString physicalUnavailable() const;  ///< why the Physical mode does not apply (empty: it does)
     void refreshPhysical();
-    void solvePhysical(int edited);
+    void solvePhysical();
     bool physical_ = false;
     QComboBox* thick_mode_ = nullptr;
     QWidget* phys_box_ = nullptr;
-    std::array<QCheckBox*, 4> lock_{};
-    std::array<QDoubleSpinBox*, 4> phys_{};
+    std::array<QDoubleSpinBox*, 4> phys_{};  ///< t*_max, x*_max (targets), t*_LE, t*_TE (achieved)
+    std::array<double, 2> shown_{};          ///< the achieved t*_max, x*_max last shown
+    QTimer* phys_timer_ = nullptr;           ///< debounce: an arrow step solves once after the last step
     QDoubleSpinBox *x_le_ = nullptr, *x_te_ = nullptr;  ///< the stations of t*_LE, t*_TE (session only)
     QLabel* phys_status_ = nullptr;
     std::vector<Knob*> thick_knobs_;

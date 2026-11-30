@@ -6,10 +6,12 @@
 
 #include "turbolenza/Case.hpp"
 #include "turbolenza/Detail.hpp"
+#include "turbolenza/Metrics.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -206,4 +208,80 @@ TEST_CASE("case: the coupled M1 0.65 and 0.30 cases through build_case and run_c
     CHECK(cancelled.records.size() == 4);
     CHECK(cancelled.solution);
     CHECK(!cancelled.converged);
+}
+
+TEST_CASE("case: the Kutta form in the settings, the report and run_summary.json (fixed angle 45 x 21)",
+          "[turbolenza][case][kutta][averaged][v1ref][needs-grid]")
+{
+    TURBOLENZA_REF_OR_SKIP(d, "fixed_exit_explicit_45x21");
+    CaseSettings s = settings_of(d);
+    REQUIRE(s.kutta_form == KuttaForm::WallSpeeds);  // the default
+    const auto section = fixture::v1_section(d.at("cascade"));
+    const Case cw = build_case(s, section);
+    const RunResult rw = run_case(cw);
+    s.kutta_form = KuttaForm::Averaged;
+    const Case ca = build_case(s, section);
+    const RunResult ra = run_case(ca);
+    REQUIRE(rw.solution);
+    REQUIRE(ra.solution);
+    REQUIRE(rw.solution->kutta_te);
+    REQUIRE(ra.solution->kutta_te);
+    const KuttaTeData& w = *rw.solution->kutta_te;
+    const KuttaTeData& a = *ra.solution->kutta_te;
+    CHECK(w.form == "wall_speeds");
+    CHECK(a.form == "averaged");
+    // a fixed angle: the form only reports, the solve is the same bit for bit
+    REQUIRE(rw.records.size() == ra.records.size());
+    CHECK(rw.solution->exit_angle == ra.solution->exit_angle);
+    CHECK(rw.solution->W.v == ra.solution->W.v);
+    CHECK(a.W_ss == w.W_ss);
+    CHECK(a.W_ps == w.W_ps);
+    CHECK(a.Wt_ss == w.Wt_ss);  // the wall-speed run reports what Eq. 13-58 reads on its flow
+    CHECK(a.Wt_ps == w.Wt_ps);
+    CHECK(w.residual == w.W_ss - w.W_ps);
+    CHECK(a.residual == a.Wt_ss - a.Wt_ps);
+    CHECK(a.residual != w.residual);
+    CHECK(rw.solution->kutta_residual == w.residual);
+    CHECK(ra.solution->kutta_residual == a.residual);
+    // the TE station by hand: |W| on the walls, W~ = W / 2 + W_m / (cos beta0 + cos beta1), beta from tan(beta) = dy/dm
+    const SolutionData& sol = *rw.solution;
+    const int i = w.station_i, J = sol.grid.n_eta() - 1, ps_j = w.ss_j == 0 ? J : 0;
+    CHECK(i == sol.grid.last_blade_i);
+    CHECK(w.W_ss == sol.W(i, w.ss_j));
+    CHECK(w.W_ps == sol.W(i, ps_j));
+    const GridMetrics m = build_metrics(std::make_shared<const Grid>(sol.grid));
+    const double b0 = std::atan(m.tan_beta0[static_cast<std::size_t>(i)]);
+    const double b1 = std::atan(m.tan_beta1[static_cast<std::size_t>(i)]);
+    CHECK(std::abs(w.beta0_deg - BladeGen::Turbolenza::detail::degrees(b0)) <= 1e-12);
+    CHECK(std::abs(w.beta1_deg - BladeGen::Turbolenza::detail::degrees(b1)) <= 1e-12);
+    const double cs = std::cos(b0) + std::cos(b1);
+    CHECK(std::abs(w.Wt_ss - (0.5 * w.W_ss + sol.W_m(i, w.ss_j) / cs)) <= 1e-12 * w.W_ss);
+    CHECK(std::abs(w.Wt_ps - (0.5 * w.W_ps + sol.W_m(i, ps_j) / cs)) <= 1e-12 * w.W_ps);
+    // the settings echo, the report
+    CHECK(format_case_summary(cw).find("wall_speeds") != std::string::npos);
+    CHECK(format_case_summary(ca).find("averaged") != std::string::npos);
+    CHECK(format_run_report(rw).find("wall speeds W_SS = W_PS (Aungier 2003 Eq. 5-34)") != std::string::npos);
+    CHECK(format_run_report(ra).find("averaged W~ (Aungier 2000 Eq. 13-58)") != std::string::npos);
+    CHECK(format_run_report(ra).find("Kutta condition (TE station i = " + std::to_string(i) + ")") != std::string::npos);
+    // run_summary.json: inputs.kutta_form and kutta_te
+    const auto dir = std::filesystem::temp_directory_path() / "turbolenza_test_export_kutta";
+    for (const auto* run : {&rw, &ra}) {
+        std::filesystem::remove_all(dir);
+        (void)export_run(*run, run == &rw ? cw : ca, dir.string());
+        std::ifstream in(dir / "run_summary.json");
+        const ref::json j = ref::json::parse(in);
+        const KuttaTeData& k = *run->solution->kutta_te;
+        CHECK(j.at("inputs").at("kutta_form").get<std::string>() == k.form);
+        const ref::json& t = j.at("kutta_te");
+        CHECK(t.at("form").get<std::string>() == k.form);
+        CHECK(t.at("station_i").get<int>() == i);
+        CHECK(t.at("W_ss_m_s").get<double>() == k.W_ss);
+        CHECK(t.at("W_ps_m_s").get<double>() == k.W_ps);
+        CHECK(t.at("Wt_ss_m_s").get<double>() == k.Wt_ss);
+        CHECK(t.at("Wt_ps_m_s").get<double>() == k.Wt_ps);
+        CHECK(t.at("beta0_deg").get<double>() == k.beta0_deg);
+        CHECK(t.at("beta1_deg").get<double>() == k.beta1_deg);
+        CHECK(t.at("residual_m_s").get<double>() == k.residual);
+    }
+    std::filesystem::remove_all(dir);
 }

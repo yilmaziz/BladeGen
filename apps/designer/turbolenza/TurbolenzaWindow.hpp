@@ -243,6 +243,7 @@ private:
     // solver page
     QLineEdit* case_name_ = nullptr;
     QComboBox *mode_ = nullptr, *exit_start_ = nullptr, *linear_ = nullptr;
+    QComboBox* kutta_form_ = nullptr;  ///< the Kutta condition: wall speeds (Eq. 5-34, default) or averaged (Eq. 13-58)
     QCheckBox *fixed_is_kappa_ = nullptr, *vel_is_rho_ = nullptr, *stop_sonic_ = nullptr, *measure_ = nullptr;
     QDoubleSpinBox *fixed_angle_ = nullptr, *lambda_rho_ = nullptr, *lambda_k_ = nullptr, *exit_start_deg_ = nullptr;
     QLineEdit *tol_rho_ = nullptr, *tol_w_ = nullptr, *tol_k_ = nullptr;

@@ -941,6 +941,14 @@ QWidget* TurbolenzaWindow::solverPage()
     max_k_->setValue(d.max_kutta_iterations);
     lambda_k_ = dspin(kg, 0.001, 1.0, 4, 0.05);
     lambda_k_->setValue(d.kutta_relaxation);
+    kutta_form_ = new QComboBox(kg);
+    kutta_form_->addItem("Wall speeds W0 = W1 (Aungier 2003 Eq. 5-34)");
+    kutta_form_->addItem("Averaged TE speeds (Aungier 2000 Eq. 13-58)");
+    kutta_form_->setCurrentIndex(d.kutta_form == T::KuttaForm::Averaged ? 1 : 0);
+    kutta_form_->setToolTip("Wall speeds: the residual is W_SS - W_PS at the last blade station (the default).\n"
+                            "Averaged: W~ = W/2 + W_m / (cos beta0 + cos beta1) on each wall, the average of the flow "
+                            "inside and outside the row (Aungier 2000 Eq. 13-58), in the residual and in the "
+                            "exit-angle correction; recommended for large beta0 - beta1 at the trailing edge.");
     auto* es = new QHBoxLayout;
     exit_start_ = new QComboBox(kg);
     exit_start_->addItems({"blade_te_angle", "manual"});
@@ -949,6 +957,7 @@ QWidget* TurbolenzaWindow::solverPage()
     exit_start_deg_->setValue(d.initial_exit_angle_deg.value_or(20.0));
     es->addWidget(exit_start_);
     es->addWidget(exit_start_deg_);
+    kf->addRow("Kutta condition", kutta_form_);
     kf->addRow("Kutta tolerance ε_K", tol_k_);
     kf->addRow("max Kutta corrections", max_k_);
     kf->addRow("relaxation λ_K", lambda_k_);
@@ -1080,6 +1089,7 @@ T::CaseSettings TurbolenzaWindow::settings() const
     s.kutta_tolerance = sciValue(tol_k_);
     s.max_kutta_iterations = max_k_->value();
     s.kutta_relaxation = lambda_k_->value();
+    s.kutta_form = kutta_form_->currentIndex() == 1 ? T::KuttaForm::Averaged : T::KuttaForm::WallSpeeds;
     s.initial_exit_angle_mode = exit_start_->currentIndex() == 1 ? T::ExitAngleStart::Manual : T::ExitAngleStart::BladeTeAngle;
     if (exit_start_->currentIndex() == 1) s.initial_exit_angle_deg = exit_start_deg_->value();
     s.threads = threads_->value();

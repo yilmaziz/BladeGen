@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <thread>
 
@@ -152,8 +153,42 @@ IterationSettings iteration_settings(const CaseSettings& s)
     it.density_relaxation = s.density_relaxation;
     it.velocity_tolerance = s.velocity_tolerance;
     it.kutta_relaxation = s.kutta_relaxation;
+    it.kutta_form = s.kutta_form;
     it.stop_at_sonic = s.stop_at_sonic;
     return it;
+}
+
+// Not in v1: both Kutta forms at the reported evaluation's TE station (a report, never fed back).
+KuttaTeData kutta_te_data(const Solution& sol)
+{
+    const KuttaResidual& k = *sol.kutta;
+    KuttaTeData t;
+    t.form = kutta_form_name(k.form);
+    t.station_i = k.station.i;
+    t.ss_j = k.station.ss_j;
+    t.W_ss = k.W_wall_ss;
+    t.W_ps = k.W_wall_ps;
+    t.residual = k.residual;
+    t.normalized = k.normalized;
+    t.Wt_ss = t.Wt_ps = std::numeric_limits<double>::quiet_NaN();
+    if (k.form == KuttaForm::Averaged) {
+        t.Wt_ss = k.Wt_ss;
+        t.Wt_ps = k.Wt_ps;
+    } else {
+        try {  // what Eq. 13-58 would read on this flow
+            const KuttaResidual a = kutta_residual(sol.flow, sol.metrics, KuttaForm::Averaged);
+            t.Wt_ss = a.Wt_ss;
+            t.Wt_ps = a.Wt_ps;
+        } catch (const KuttaError&) {
+        }
+    }
+    const auto i = static_cast<std::size_t>(k.station.i);
+    const auto deg = [](const std::vector<double>& tan, std::size_t n) {
+        return n < tan.size() ? degrees(std::atan(tan[n])) : std::numeric_limits<double>::quiet_NaN();
+    };
+    t.beta0_deg = deg(sol.metrics.tan_beta0, i);
+    t.beta1_deg = deg(sol.metrics.tan_beta1, i);
+    return t;
 }
 
 InletData inlet_data(const InletState& i)
@@ -690,6 +725,7 @@ RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>
         d.normalized_kutta_residual = sol.normalized_kutta_residual;
         d.mass_flow_per_depth = sol.mass_flow_per_depth;
         d.limitation = sol.limitation;
+        if (sol.kutta) d.kutta_te = kutta_te_data(sol);
         if (sol.metrics.on_sheet)  // not in v1: the stream sheet at the stations
             for (int i = 0; i < sol.grid->n_m(); ++i) {
                 d.station_radius.push_back(sol.c_ref * sol.metrics.radius_at(i));
@@ -822,6 +858,9 @@ std::string format_case_summary(const Case& c)
     row("max Kutta iterations", std::to_string(s.max_kutta_iterations));
     row("Kutta relaxation lambda_K", py_repr(s.kutta_relaxation), tag(s.kutta_relaxation == kKuttaRelaxation),
         "1.0 ours: the undamped Aungier correction");
+    row("Kutta form", kutta_form_name(s.kutta_form), tag(s.kutta_form == KuttaForm::WallSpeeds),
+        s.kutta_form == KuttaForm::WallSpeeds ? "W_SS = W_PS (Aungier 2003 Eq. 5-34)"
+                                              : "averaged W~ (Aungier 2000 Eq. 13-58), not in v1");
     row("initial exit-angle mode", s.initial_exit_angle_mode == ExitAngleStart::BladeTeAngle ? "blade_te_angle" : "manual");
     row("initial exit angle [deg]", opt_repr(s.initial_exit_angle_deg));
     const auto [angle, source] = exit_angle_of(s, degrees(c.cascade.kappa_te));
@@ -996,6 +1035,17 @@ std::string format_run_report(const RunResult& r)
                {"min/max density", std::format("{:.6g} / {:.6g} kg/m^3", s.density_min, s.density_max)},
                {"min/max pressure", std::format("{:.6g} / {:.6g} Pa", s.pressure_min, s.pressure_max)},
                {"min/max temperature", std::format("{:.6g} / {:.6g} K", s.temperature_min, s.temperature_max)}});
+        if (sol.kutta_te) {  // not in v1: both forms at the TE station (Kutta.hpp)
+            const KuttaTeData& k = *sol.kutta_te;
+            block(std::format("Kutta condition (TE station i = {})", k.station_i),
+                  {{"form", k.form == "averaged" ? "averaged W~ (Aungier 2000 Eq. 13-58)"
+                                                 : "wall speeds W_SS = W_PS (Aungier 2003 Eq. 5-34)"},
+                   {"R_K, eps_K (of the form)", std::format("{:+.3e} m/s, {:.3e}", k.residual, k.normalized)},
+                   {"wall speeds W_SS, W_PS", std::format("{:.6f}, {:.6f} m/s", k.W_ss, k.W_ps)},
+                   {"averaged W~_SS, W~_PS", std::format("{:.6f}, {:.6f} m/s", k.Wt_ss, k.Wt_ps)},
+                   {"wall angles beta0, beta1", std::format("{:.4f}, {:.4f} deg (eta = 0 / 1; SS on eta = {})",
+                                                            k.beta0_deg, k.beta1_deg, k.ss_j == 0 ? 0 : 1)}});
+        }
         block("Surface", {{"SS peak Mach", std::format("{:.4f} at x/c = {:.4f}", s.ss_peak_mach, s.ss_peak_x_c)},
                           {"PS peak Mach", std::format("{:.4f} at x/c = {:.4f}", s.ps_peak_mach, s.ps_peak_x_c)},
                           {"TE SS Mach", std::format("{:.4f}", s.te_ss_mach)},
@@ -1127,6 +1177,7 @@ json settings_json(const CaseSettings& s)
             {"kutta_tolerance", num(s.kutta_tolerance)},
             {"max_kutta_iterations", s.max_kutta_iterations},
             {"kutta_relaxation", num(s.kutta_relaxation)},
+            {"kutta_form", kutta_form_name(s.kutta_form)},
             {"initial_exit_angle_mode",
              s.initial_exit_angle_mode == ExitAngleStart::BladeTeAngle ? "blade_te_angle" : "manual"},
             {"initial_exit_angle_deg", num(s.initial_exit_angle_deg)},
@@ -1429,6 +1480,20 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
 #endif
           }}},
     };
+    if (r.solution && r.solution->kutta_te) {  // not in v1: both Kutta forms at the TE station
+        const KuttaTeData& k = *r.solution->kutta_te;
+        data["kutta_te"] = {{"form", k.form},
+                            {"station_i", k.station_i},
+                            {"suction_side_eta", k.ss_j == 0 ? 0 : 1},
+                            {"residual_m_s", num(k.residual)},
+                            {"normalized_residual", num(k.normalized)},
+                            {"W_ss_m_s", num(k.W_ss)},
+                            {"W_ps_m_s", num(k.W_ps)},
+                            {"Wt_ss_m_s", num(k.Wt_ss)},
+                            {"Wt_ps_m_s", num(k.Wt_ps)},
+                            {"beta0_deg", num(k.beta0_deg)},
+                            {"beta1_deg", num(k.beta1_deg)}};
+    }
     if (s.viscous) {
         data["inputs"]["boundary_layer"] = {{"viscous", true},
                                             {"bl_coupling", bl_coupling_name(s.bl_coupling)},

@@ -20,6 +20,7 @@
 
 #include "turbolenza/BoundaryLayer.hpp"
 #include "turbolenza/Cascade.hpp"
+#include "turbolenza/Config.hpp"
 #include "turbolenza/Field.hpp"
 #include "turbolenza/Flow.hpp"
 #include "turbolenza/Grid.hpp"
@@ -90,6 +91,9 @@ struct CaseSettings
     double kutta_tolerance = 1e-5;
     int max_kutta_iterations = 6000;
     double kutta_relaxation = 0.3;                   ///< lambda_K (1.0 v1 baseline)
+    /// not in v1: the TE quantity of the Kutta condition, the wall speeds (Aungier 2003 Eq. 5-34,
+    /// default, bit for bit) or the averaged velocity of Aungier 2000 Eq. 13-58 (Kutta.hpp)
+    KuttaForm kutta_form = KuttaForm::WallSpeeds;
     ExitAngleStart initial_exit_angle_mode = ExitAngleStart::BladeTeAngle;
     std::optional<double> initial_exit_angle_deg;    ///< manual only
     // 7. compute
@@ -196,6 +200,19 @@ struct InletData
     double sound_speed = 0.0, mass_flow_per_depth = 0.0, total_pressure = 0.0, dynamic_pressure = 0.0;
 };
 
+/// Not in v1: the Kutta condition at the TE station of the reported evaluation, both forms side by
+/// side (Kutta.hpp): the raw wall speeds (Aungier 2003 Eq. 5-34) and the averaged W~ (Aungier 2000
+/// Eq. 13-58), whichever form the run used; the wall slopes there, from the meridional direction.
+struct KuttaTeData
+{
+    std::string form;                   ///< the run's form: "wall_speeds" or "averaged"
+    int station_i = 0, ss_j = 0;        ///< the TE station; the suction-side wall node (0 or J)
+    double W_ss = 0.0, W_ps = 0.0;      ///< |W| at the SS / PS wall nodes [m/s]
+    double Wt_ss = 0.0, Wt_ps = 0.0;    ///< W~ of Eq. 13-58 [m/s] (NaN if it cannot be formed)
+    double beta0_deg = 0.0, beta1_deg = 0.0;  ///< wall angles of the eta = 0 / eta = 1 walls [deg]
+    double residual = 0.0, normalized = 0.0;  ///< R_K and eps_K of the run's form
+};
+
 /// The solved (or last) state, in plot-ready form.
 struct SolutionData
 {
@@ -213,6 +230,7 @@ struct SolutionData
     std::vector<double> station_thickness;  ///< b / b(m_in)
     double omega = 0.0;                     ///< rad/s (Aungier's, toward +theta)
     std::optional<AbsoluteFrameData> absolute;  ///< rotating rows only
+    std::optional<KuttaTeData> kutta_te;        ///< empty: no Kutta residual was formed
 };
 
 struct RuntimeStats

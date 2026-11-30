@@ -4,6 +4,7 @@
 #include "PlotWidget.hpp"
 #include "View3D.hpp"
 #include "design/DesignSolid.hpp"
+#include "profile/PsOffsets.hpp"
 
 #include <Standard_Failure.hxx>
 
@@ -272,6 +273,22 @@ void ContentView::dragControlPoint(int id, QPointF q, bool done)
             } else if (i == n - 2) {
                 const Math::Vec2 v = Profile::unit_from_beta(p.te.beta_deg - p.te.d_beta_ps_deg, -1.0);
                 p.ps.handle_te_frac = std::max(0.005, (P - c.back()).dot(v) / span);
+            } else if (i >= 2 && i <= n - 3 && p.ps.mode == Profile::PsMode::DirectOffsets) {
+                // a free PS point in direct-offset mode: both cursor coordinates count; the foot point
+                // on the SS gives its station m' = S_x(u) and its normal offset d = (P - S(u)) . n(u).
+                // An ambiguous or end projection, or a station that breaks the ordering or spacing,
+                // is refused (the point stays); the other points do not move
+                const auto j = static_cast<std::size_t>(i - 2);
+                const auto f = Profile::project_onto_suction_side(prof, P);
+                if (!f.ok || j >= p.ps.mprime_ctrl.size() || j >= p.ps.offsets.size()) return;
+                auto st = p.ps.mprime_ctrl;
+                st[j] = f.mprime;
+                if (!Profile::ps_station_problem(st).empty()) return;
+                auto trial = p;
+                trial.ps.mprime_ctrl = st;
+                trial.ps.offsets[j] = f.offset;
+                const Profile::Profile2D check(trial);  // throws on an invalid profile: refused below
+                p = trial;
             } else if (i >= 2 && i <= n - 3) {
                 // a free PS point sits at the law thickness below the SS point of its station:
                 // dragging moves the station (keeping the point's x offset from it)
@@ -593,7 +610,10 @@ void ContentView::buildPlot(bool refit)
         }
         plot_->setLabels("x / c", "y / c");
         plot_->setBadge(badgeFor(q, QString::fromStdString(L.section->designation) +
-                                        (L.section->control ? QString("  ·  drag a control point: SS handles / CP2, PS handles / stations") : QString())));
+                                        (L.section->control ? (D.layers[k].custom.ps.mode == Profile::PsMode::DirectOffsets
+                                                                   ? QString("  ·  drag a control point: SS handles / CP2, PS handles; free PS points in 2-D (station and offset)")
+                                                                   : QString("  ·  drag a control point: SS handles / CP2, PS handles / stations"))
+                                                            : QString())));
         break;
     }
     case Content::ProfileCurvature: {
@@ -782,7 +802,8 @@ void ContentView::buildPlot(bool refit)
             S << camberSeries(j, y, QString("%1 @ Span: %2").arg(what).arg(D.layers[j].span, 0, 'f', 4));
         }
         plot_->setLabels(hlabel, content_ == Content::BetaAll ? "Beta [deg]" : content_ == Content::ThetaAll ? "Theta [deg]" : "thickness t / c");
-        if (content_ == Content::ThicknessAll && have_k && R->layers[k].section->thickness_law)
+        if (content_ == Content::ThicknessAll && have_k && R->layers[k].section->thickness_law &&
+            D.layers[k].custom.ps.mode == Profile::PsMode::ThicknessLaw)
             plot_->setBadge({QString::fromStdString(D.layers[k].name) + ": " + thicknessFormula(D.layers[k].custom, R->layers[k].section->xi_max), 0});
         break;
     case Content::BetaVsTheta:
@@ -803,7 +824,25 @@ void ContentView::buildPlot(bool refit)
         s.color = QColor(30, 60, 235);
         S << s;
         const auto& sec = *R->layers[k].section;
-        if (sec.thickness_law) {
+        const auto& cp = D.layers[k].custom;
+        if (D.layers[k].uses_custom() && cp.ps.mode == Profile::PsMode::DirectOffsets) {
+            // not the thickness: the normal offsets of the free PS control points, at their stations
+            Series off;
+            off.name = "PS control offsets d_k (not t)";
+            off.color = QColor(220, 30, 30);
+            off.style = Qt::NoPen;
+            off.markers = true;
+            off.marker_size = 5;
+            off.marker_shape = 'o';
+            const auto& L = R->layers[k];
+            QStringList ds;
+            for (std::size_t i = 0; i < cp.ps.offsets.size() && i < cp.ps.mprime_ctrl.size(); ++i) {
+                off.pts << QPointF(hOfX(L, cp.ps.mprime_ctrl[i]), cp.ps.offsets[i]);
+                ds << QString("d%1 = %2 at m′ %3").arg(i + 1).arg(cp.ps.offsets[i], 0, 'f', 5).arg(cp.ps.mprime_ctrl[i], 0, 'f', 4);
+            }
+            S << off;
+            plot_->setBadge({"Direct offsets (control polygon, not the thickness): " + ds.join(", "), 0});
+        } else if (sec.thickness_law) {
             Series law;
             law.name = "law t(ξ), normal to the SS, at the SS point's x";
             law.color = QColor(220, 30, 30);

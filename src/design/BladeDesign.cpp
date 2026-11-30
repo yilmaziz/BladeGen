@@ -512,7 +512,7 @@ Section2D build_section2d(const Layer& layer, const Naca::Naca65Section* naca, c
         s.le_radius = layer.custom.le.radius;
         s.control = Section2D::Control{prof.le_connector().ctrl(), prof.suction_side().ctrl(), prof.te_connector().ctrl(),
                                        prof.pressure_side().ctrl()};
-        s.thickness_law = prof.thickness(120);
+        s.thickness_law = prof.thickness(120);  // its law curve is NaN in DirectOffsets mode (not the construction)
         s.xi_max = prof.xi_max();
         s.te_radius = layer.custom.te.radius;
         if (layer.method == Method::Naca65Custom && naca) {

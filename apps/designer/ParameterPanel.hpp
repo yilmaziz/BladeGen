@@ -23,6 +23,8 @@ class QSlider;
 class QSpinBox;
 class QTabWidget;
 class QTimer;
+class QToolButton;
+class QVBoxLayout;
 class QGroupBox;
 
 namespace Designer {
@@ -55,8 +57,12 @@ public:
     void setFitStatus(const QString& t, bool running);
     /// A new geometry result: the Physical thickness fields show the achieved values again.
     void resultUpdated();
-    /// Physical-mode solves run so far (self-test).
+    /// Physical-thickness solves run so far (self-test).
     [[nodiscard]] int physicalSolves() const { return physical_solves_; }
+    /// Switches the active layer's PS construction method without asking: to DirectOffsets by
+    /// evaluating the law (geometry kept); to ThicknessLaw by fitting the law (fit_law) or with
+    /// the stored law values.  The selector's own path asks the user first (requestPsMode).
+    void applyPsMode(BladeGen::Profile::PsMode m, bool fit_law);
 
 signals:
     void designChanged();
@@ -103,18 +109,22 @@ private:
     std::vector<Knob*> ps_ctrl_;
     QComboBox* connector_ = nullptr;
     QCheckBox* enforce_c1_ = nullptr;
-    // Thickness tab: Control points (the six raw knobs) or Physical (t*_max and x*_max set, the
-    // smallest PS change; t*_LE / t*_TE measured at the stations)
-    QWidget* thicknessModeWidget(QWidget* parent);
-    void setPhysicalMode(bool on);
-    [[nodiscard]] QString physicalUnavailable() const;  ///< why the Physical mode does not apply (empty: it does)
+    // PS & Thickness tab: the construction method (thickness law / direct offsets), the measured
+    // physical thickness (editing t_max or its position solves once), the PS handles, the free PS
+    // points (station, offset), the raw law values (law only, collapsed)
+    QWidget* psThicknessPage(QWidget* parent);
+    void updatePsModeUi();
+    void refreshPsOffsets();
+    /// The selector asks for another construction method: Law -> Offsets converts (geometry kept);
+    /// Offsets -> Law asks the user (fit the law, or the stored law values; the geometry may change).
+    void requestPsMode(BladeGen::Profile::PsMode m);
+    [[nodiscard]] QString physicalUnavailable() const;  ///< why the physical thickness cannot be solved for (empty: it can)
     void refreshPhysical();
     void solvePhysical();
     void cancelPhysicalEdit();  ///< drop a pending (debounced or flagged) Physical edit
-    bool physical_ = false;
+    bool physical_ = true;  ///< the physical thickness is always shown
     bool solving_ = false;                   ///< re-entrancy guard of solvePhysical
     std::array<bool, 2> edited_{};           ///< t*_max, x*_max edited by the user since the last refresh
-    QComboBox* thick_mode_ = nullptr;
     QWidget* phys_box_ = nullptr;
     std::array<QDoubleSpinBox*, 4> phys_{};  ///< t*_max, x*_max (targets), t*_LE, t*_TE (achieved)
     std::array<double, 2> shown_{};          ///< the achieved t*_max, x*_max last shown
@@ -122,7 +132,13 @@ private:
     int physical_solves_ = 0;
     QDoubleSpinBox *x_le_ = nullptr, *x_te_ = nullptr;  ///< the stations of t*_LE, t*_TE (session only)
     QLabel* phys_status_ = nullptr;
-    std::vector<Knob*> thick_knobs_;
+    QComboBox* ps_mode_ = nullptr;
+    QLabel *ps_hint_ = nullptr, *ps_status_ = nullptr, *ps_off_head_ = nullptr;
+    std::array<QDoubleSpinBox*, 3> ps_off_{};    ///< the normal offsets of the free PS points
+    std::array<QLabel*, 2> phys_rows_lab_{};
+    QToolButton *stations_toggle_ = nullptr, *adv_toggle_ = nullptr;
+    QWidget *stations_box_ = nullptr, *adv_box_ = nullptr;
+    QVBoxLayout *law_layout_ = nullptr, *handles_layout_ = nullptr;
     // blade
     QSpinBox *n_blades_ = nullptr, *rows_ = nullptr, *n_body_ = nullptr, *n_edge_ = nullptr;
     QDoubleSpinBox* clustering_ = nullptr;

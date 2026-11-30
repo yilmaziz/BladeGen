@@ -1,12 +1,15 @@
 #include "ParameterPanel.hpp"
 
 #include "profile/PhysicalThickness.hpp"
+#include "profile/PsOffsets.hpp"
 
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QGridLayout>
 #include <QSignalBlocker>
+#include <QMessageBox>
 #include <QTimer>
+#include <QToolButton>
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -393,48 +396,42 @@ QWidget* ParameterPanel::layerPage()
     cl->addWidget(custom_hint_);
     auto* tabs = new QTabWidget(custom_box_);
     std::map<std::string, QVBoxLayout*> fam;
-    const std::map<std::string, QString> short_name = {{"Leading edge", "LE"}, {"Trailing edge", "TE"}, {"Suction side", "SS"},
-                                                       {"Thickness distribution", "Thickness"}, {"Pressure side", "PS"}};
+    const std::map<std::string, QString> short_name = {{"Leading edge", "LE"}, {"Trailing edge", "TE"}, {"Suction side", "SS"}};
+    // LE, TE, SS: one tab per family; the PS handles and the raw law values go to the PS & Thickness tab
+    QWidget* ps_page = psThicknessPage(tabs);
     for (const auto& info : Profile::param_table()) {
-        if (!fam.count(info.family)) {
-            auto* page = new QWidget(tabs);
-            auto* pl2 = new QVBoxLayout(page);
-            auto* head = new QLabel("<b>" + QString::fromStdString(info.family) + "</b>", page);
-            pl2->addWidget(head);
-            fam[info.family] = pl2;
-            if (info.family == "Thickness distribution") pl2->addWidget(thicknessModeWidget(page));
-            const auto it = short_name.find(info.family);
-            tabs->addTab(page, it != short_name.end() ? it->second : QString::fromStdString(info.family));
+        QVBoxLayout* target = nullptr;
+        if (info.family == "Thickness distribution") {
+            target = law_layout_;
+        } else if (info.family == "Pressure side") {
+            target = handles_layout_;
+        } else {
+            if (!fam.count(info.family)) {
+                auto* page = new QWidget(tabs);
+                auto* pl2 = new QVBoxLayout(page);
+                pl2->addWidget(new QLabel("<b>" + QString::fromStdString(info.family) + "</b>", page));
+                fam[info.family] = pl2;
+                const auto it = short_name.find(info.family);
+                tabs->addTab(page, it != short_name.end() ? it->second : QString::fromStdString(info.family));
+            }
+            target = fam[info.family];
         }
         auto* k = new Knob(QString::fromStdString(info.label), info.lo, info.hi, 4, custom_box_, QString::fromStdString(info.name));
-        fam[info.family]->addWidget(k);
+        target->addWidget(k);
         custom_.emplace_back(info.name, k);
-        if (info.family == "Thickness distribution") thick_knobs_.push_back(k);
         connect(k, &Knob::changed, this, [this, name = info.name](double x) {
             Profile::set_param(layer().custom, name, x);
             changed();
         });
     }
-    if (fam.count("Pressure side")) {
-        for (int i = 0; i < 3; ++i) {
-            auto* k = new Knob(QString("free PS point %1: m'").arg(i + 1), 0.02, 0.98, 4, custom_box_, "ps.mprime_ctrl");
-            fam["Pressure side"]->addWidget(k);
-            ps_ctrl_.push_back(k);
-            connect(k, &Knob::changed, this, [this, i](double x) {
-                auto& c = layer().custom.ps.mprime_ctrl;
-                if (static_cast<std::size_t>(i) < c.size()) c[static_cast<std::size_t>(i)] = x;
-                changed();
-            });
-        }
-    }
+    law_layout_->addWidget(enforce_c1_);  // the law's continuity option, after its six values
+    tabs->addTab(ps_page, "PS && Thickness");
     auto* conn = new QWidget(tabs);
     auto* cn = new QVBoxLayout(conn);
     cn->addWidget(new QLabel("<b>Edge connectors</b>", conn));
     connector_ = new QComboBox(conn);
     connector_->addItems({"Fair", "C2Parametric", "G2Legacy"});
     cn->addWidget(connector_);
-    enforce_c1_ = new QCheckBox("thickness: derive shape_te so |dt/dξ| matches at the peak", conn);
-    cn->addWidget(enforce_c1_);
     cn->addStretch(1);
     tabs->addTab(conn, "Connector");
     connect(connector_, &QComboBox::currentTextChanged, this, [this](const QString& t) {
@@ -442,17 +439,6 @@ QWidget* ParameterPanel::layerPage()
         layer().custom.connector = Profile::connector_mode_from_string(t.toStdString());
         changed();
     });
-    connect(enforce_c1_, &QCheckBox::toggled, this, [this](bool on) {
-        if (syncing_) return;
-        layer().custom.thickness.enforce_c1 = on;
-        changed();
-    });
-    if (fam.count("Thickness distribution")) {
-        auto* both = new QPushButton("Thickness + section side by side", custom_box_);
-        both->setToolTip("opens (or raises) the \"Thickness, Current Layer\" and \"Profile Section (chord frame)\" views, left and right");
-        fam["Thickness distribution"]->addWidget(both);
-        connect(both, &QPushButton::clicked, this, [this] { emit thicknessSectionWanted(); });
-    }
     for (auto& [f, lay] : fam) lay->addStretch(1);
     cl->addWidget(tabs);
     auto* copy = new QPushButton("Copy this layer's profile to all layers", custom_box_);
@@ -533,6 +519,9 @@ void ParameterPanel::updateEnabled()
 void ParameterPanel::sync()
 {
     cancelPhysicalEdit();
+    // the status lines belong to the last action on the shown layer
+    if (phys_status_) phys_status_->clear();
+    if (ps_status_) ps_status_->clear();
     syncing_ = true;
     const auto& m = s_.design.meridional;
     auto setWall = [](Wall& W, const Blade::WallPoints& p, Blade::WallLaw law) {
@@ -582,8 +571,10 @@ void ParameterPanel::sync()
     n_edge_->setValue(s_.design.mesh.n_edge);
     clustering_->setValue(s_.design.mesh.row_clustering);
     updateEnabled();
+    updatePsModeUi();
     syncing_ = false;
     refreshPhysical();
+    refreshPsOffsets();
 }
 
 void ParameterPanel::takeStackingPoint()
@@ -607,32 +598,48 @@ void ParameterPanel::takeStackingPoint()
     syncing_ = was;
 }
 
-// ── Thickness tab: Physical mode ─────────────────────────────────────────────
+// ── PS & Thickness tab ───────────────────────────────────────────────────────
 
-QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
+QWidget* ParameterPanel::psThicknessPage(QWidget* parent)
 {
-    auto* w = new QWidget(parent);
-    auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(0, 0, 0, 0);
-    auto* row = new QHBoxLayout;
-    row->addWidget(new QLabel("mode:", w));
-    thick_mode_ = new QComboBox(w);
-    thick_mode_->setObjectName("thickness_mode");
-    thick_mode_->addItems({"Control points", "Physical"});
-    thick_mode_->setToolTip("Control points: the thickness-law knobs (what the design file stores).  Physical: set the measured "
-                            "maximum thickness of the finished profile and its position; the pressure side changes as little as possible.");
-    row->addWidget(thick_mode_, 1);
-    v->addLayout(row);
-    phys_box_ = new QGroupBox("Physical thickness (inscribed circle, chord frame)", w);
+    auto* page = new QWidget(parent);
+    auto* v = new QVBoxLayout(page);
+    v->addWidget(new QLabel("<b>Pressure side and thickness</b>", page));
+
+    // A. construction method
+    auto* mrow = new QHBoxLayout;
+    mrow->addWidget(new QLabel("construction:", page));
+    ps_mode_ = new QComboBox(page);
+    ps_mode_->setObjectName("ps_mode");
+    ps_mode_->addItems({"Thickness Law", "Direct Offsets"});
+    ps_mode_->setToolTip("how the normal offsets d_k of the free PS control points are set: by the thickness law, d_k = t(ξ_k), "
+                         "or stored directly; the PS spline, its handles and the connectors are the same in both");
+    mrow->addWidget(ps_mode_, 1);
+    v->addLayout(mrow);
+    ps_hint_ = new QLabel(page);
+    ps_hint_->setWordWrap(true);
+    v->addWidget(ps_hint_);
+    ps_status_ = new QLabel(page);
+    ps_status_->setObjectName("ps_status");
+    ps_status_->setWordWrap(true);
+    v->addWidget(ps_status_);
+    connect(ps_mode_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (syncing_ || i < 0) return;
+        requestPsMode(i == 1 ? Profile::PsMode::DirectOffsets : Profile::PsMode::ThicknessLaw);
+    });
+
+    // B. physical thickness (measured on the finished profile; editing one solves for it)
+    phys_box_ = new QGroupBox("Physical thickness (measured: inscribed circle, chord frame)", page);
     auto* g = new QGridLayout(phys_box_);
-    const char* labels[4] = {"t*_max / c", "x*_max, chord-frame x/c", "t*_LE / c (achieved)", "t*_TE / c (achieved)"};
+    const char* labels[4] = {"actual t_max / c", "its position, chord-frame x/c", "t / c at x/c", "t / c at x/c"};
     const char* names[4] = {"phys_t_max", "phys_x_max", "phys_t_le", "phys_t_te"};
-    const char* x_tip = "chord-frame position x/c of that maximum (parabola vertex): a target.  The thickness plot's default axis is the "
-                        "meridional chord fraction; the side-by-side button switches it to chord-frame x/c";
-    const char* tips[4] = {"maximum inscribed-circle diameter (parabola vertex through the plotted maximum and its neighbours): a target", x_tip,
-                           "inscribed-circle thickness at the LE-side station (measured, not a target)",
-                           "inscribed-circle thickness at the TE-side station (measured, not a target)"};
-    g->addWidget(new QLabel("station, chord-frame x/c", phys_box_), 0, 2);
+    const char* x_tip = "chord-frame position x/c of the actual maximum (parabola vertex).  Editing it solves for the construction "
+                        "with the current t_max as the second target.  The thickness plot's default axis is the meridional chord "
+                        "fraction; the side-by-side button switches it to chord-frame x/c";
+    const char* tips[4] = {"maximum inscribed-circle diameter of the finished profile (parabola vertex through the plotted maximum and its "
+                           "neighbours).  Editing it solves for the construction with the current position as the second target",
+                           x_tip, "inscribed-circle thickness at the LE-side station (measured, read-only)",
+                           "inscribed-circle thickness at the TE-side station (measured, read-only)"};
     for (int k = 0; k < 4; ++k) {
         const auto uk = static_cast<std::size_t>(k);
         auto* lab = new QLabel(labels[k], phys_box_);
@@ -646,11 +653,13 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
         sb->setSpecialValueText("-");  // the minimum shows as "-" when no value applies (NACA 65 layer)
         sb->setToolTip(tips[k]);
         phys_[uk] = sb;
-        g->addWidget(lab, k + 1, 0);
-        g->addWidget(sb, k + 1, 1);
-        if (k >= 2) {
+        if (k < 2) {
+            g->addWidget(lab, k, 0);
+            g->addWidget(sb, k, 1);
+        } else {
             sb->setReadOnly(true);
             sb->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            phys_rows_lab_[uk - 2] = lab;
         }
     }
     // a committed edit solves: Enter / focus-out at once, an arrow step (or held arrow) once after the last step
@@ -670,8 +679,19 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
             solvePhysical();
         });
     }
-    x_le_ = new QDoubleSpinBox(phys_box_);
-    x_te_ = new QDoubleSpinBox(phys_box_);
+    // the LE / TE station thicknesses: secondary, read-only, collapsed
+    stations_toggle_ = new QToolButton(phys_box_);
+    stations_toggle_->setText("LE / TE station thickness (read-only)");
+    stations_toggle_->setCheckable(true);
+    stations_toggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    stations_toggle_->setArrowType(Qt::RightArrow);
+    stations_toggle_->setAutoRaise(true);
+    g->addWidget(stations_toggle_, 2, 0, 1, 3);
+    stations_box_ = new QWidget(phys_box_);
+    auto* sg = new QGridLayout(stations_box_);
+    sg->setContentsMargins(12, 0, 0, 0);
+    x_le_ = new QDoubleSpinBox(stations_box_);
+    x_te_ = new QDoubleSpinBox(stations_box_);
     x_le_->setObjectName("phys_x_le");
     x_te_->setObjectName("phys_x_te");
     for (auto* s : {x_le_, x_te_}) {
@@ -687,40 +707,214 @@ QWidget* ParameterPanel::thicknessModeWidget(QWidget* parent)
         connect(s, &QDoubleSpinBox::valueChanged, this, [this] {
             if (!syncing_) refreshPhysical();
         });
-    g->addWidget(x_le_, 3, 2);
-    g->addWidget(x_te_, 4, 2);
+    sg->addWidget(phys_rows_lab_[0], 0, 0);
+    sg->addWidget(x_le_, 0, 1);
+    sg->addWidget(phys_[2], 0, 2);
+    sg->addWidget(phys_rows_lab_[1], 1, 0);
+    sg->addWidget(x_te_, 1, 1);
+    sg->addWidget(phys_[3], 1, 2);
+    g->addWidget(stations_box_, 3, 0, 1, 3);
+    stations_box_->setVisible(false);
+    connect(stations_toggle_, &QToolButton::toggled, this, [this](bool on) {
+        stations_box_->setVisible(on);
+        stations_toggle_->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+    });
     phys_status_ = new QLabel(phys_box_);
     phys_status_->setObjectName("phys_status");
     phys_status_->setWordWrap(true);
-    g->addWidget(phys_status_, 5, 0, 1, 3);
+    g->addWidget(phys_status_, 4, 0, 1, 3);
+    auto* both = new QPushButton("Thickness + section side by side", phys_box_);
+    both->setToolTip("opens (or raises) the \"Thickness, Current Layer\" and \"Profile Section (chord frame)\" views, left and right, "
+                     "and switches the thickness view's horizontal axis to chord-frame x/c");
+    connect(both, &QPushButton::clicked, this, [this] { emit thicknessSectionWanted(); });
+    g->addWidget(both, 5, 0, 1, 3);
     v->addWidget(phys_box_);
-    phys_box_->setVisible(false);
-    connect(thick_mode_, &QComboBox::currentIndexChanged, this, [this](int i) { setPhysicalMode(i == 1); });
-    return w;
+
+    // C. the PS handles (their knobs come from param_table)
+    auto* hb = new QGroupBox("Pressure-side handles", page);
+    handles_layout_ = new QVBoxLayout(hb);
+    v->addWidget(hb);
+
+    // D. the free PS control points: station and normal offset
+    auto* fb = new QGroupBox("Free pressure-side control points", page);
+    auto* fg = new QGridLayout(fb);
+    fg->addWidget(new QLabel("station m′", fb), 0, 0);
+    ps_off_head_ = new QLabel(fb);
+    fg->addWidget(ps_off_head_, 0, 1);
+    for (int i = 0; i < 3; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        auto* k = new Knob(QString("point %1").arg(i + 1), 0.02, 0.98, 4, fb, "ps.mprime_ctrl");
+        fg->addWidget(k, i + 1, 0);
+        ps_ctrl_.push_back(k);
+        connect(k, &Knob::changed, this, [this, i, k](double x) {
+            auto& c = layer().custom.ps.mprime_ctrl;
+            if (static_cast<std::size_t>(i) >= c.size()) return;
+            if (layer().custom.ps.mode == Profile::PsMode::DirectOffsets) {
+                // a direct-offset station keeps its offset; ordering and spacing are kept, not clamped
+                auto st = c;
+                st[static_cast<std::size_t>(i)] = x;
+                const auto why = Profile::ps_station_problem(st);
+                if (!why.empty()) {
+                    ps_status_->setText(QString("<span style='color:#c0392b'>refused: %1</span>").arg(QString::fromStdString(why)));
+                    k->setValue(c[static_cast<std::size_t>(i)]);
+                    return;
+                }
+                ps_status_->clear();
+            }
+            c[static_cast<std::size_t>(i)] = x;
+            changed();
+        });
+        auto* d = new QDoubleSpinBox(fb);
+        d->setObjectName(QString("ps_offset_%1").arg(i + 1));
+        d->setRange(-0.5, 0.5);
+        d->setDecimals(6);
+        d->setSingleStep(0.0005);
+        d->setKeyboardTracking(false);
+        d->setMinimumWidth(96);
+        ps_off_[ui] = d;
+        fg->addWidget(d, i + 1, 1);
+        connect(d, &QDoubleSpinBox::valueChanged, this, [this, ui](double x) {
+            if (syncing_) return;
+            auto& p = layer().custom;
+            if (p.ps.mode != Profile::PsMode::DirectOffsets || ui >= p.ps.offsets.size()) return;
+            p.ps.offsets[ui] = x;  // its station stays; no other point moves
+            changed();
+        });
+    }
+    v->addWidget(fb);
+
+    // E. the raw thickness-law values (Thickness Law only, collapsed)
+    adv_toggle_ = new QToolButton(page);
+    adv_toggle_->setText("Advanced thickness-law parameters (raw construction values)");
+    adv_toggle_->setCheckable(true);
+    adv_toggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    adv_toggle_->setArrowType(Qt::RightArrow);
+    adv_toggle_->setAutoRaise(true);
+    v->addWidget(adv_toggle_);
+    adv_box_ = new QGroupBox(page);
+    law_layout_ = new QVBoxLayout(adv_box_);
+    auto* note = new QLabel("Control-polygon values of the law t(ξ), not the measured thickness above.", adv_box_);
+    note->setWordWrap(true);
+    law_layout_->addWidget(note);
+    enforce_c1_ = new QCheckBox("derive shape_te so |dt/dξ| matches at the peak", adv_box_);
+    connect(enforce_c1_, &QCheckBox::toggled, this, [this](bool on) {
+        if (syncing_) return;
+        layer().custom.thickness.enforce_c1 = on;
+        changed();
+    });
+    v->addWidget(adv_box_);
+    adv_box_->setVisible(false);
+    connect(adv_toggle_, &QToolButton::toggled, this, [this](bool on) {
+        adv_toggle_->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+        updatePsModeUi();
+    });
+    v->addStretch(1);
+    return page;
 }
 
-void ParameterPanel::setPhysicalMode(bool on)
+void ParameterPanel::updatePsModeUi()
 {
-    cancelPhysicalEdit();
-    physical_ = on;
-    phys_box_->setVisible(on);
-    // Physical: the six raw knobs (the two exponents among them) are shown read-only and follow the solve
-    for (auto* k : thick_knobs_) {
-        k->setEnabled(!on);
-        k->setToolTip(on ? "set by the Physical mode (switch to Control points to edit it)" : QString());
+    if (!ps_mode_) return;
+    const auto& l = layer();
+    const bool direct = l.uses_custom() && l.custom.ps.mode == Profile::PsMode::DirectOffsets;
+    {
+        const QSignalBlocker b(ps_mode_);
+        ps_mode_->setCurrentIndex(direct ? 1 : 0);
     }
-    if (on) {
-        phys_status_->clear();
-        refreshPhysical();
+    ps_hint_->setText(direct ? "Q_k = S(u_k) + d_k n_k: every free point has its own station and normal offset (drag it in 2-D)."
+                             : "Q_k = S(u_k) + t(ξ_k) n_k: the offsets follow the thickness law at the stations.");
+    ps_off_head_->setText(direct ? "normal offset d / c" : "offset d / c (law, read-only)");
+    for (auto* d : ps_off_) {
+        d->setReadOnly(!direct);
+        d->setButtonSymbols(direct ? QAbstractSpinBox::UpDownArrows : QAbstractSpinBox::NoButtons);
+        d->setToolTip(direct ? "normal offset of this PS control point from the SS point of its station (not the thickness)"
+                             : "the thickness law at this station: the normal offset of the control point (not the thickness)");
     }
+    adv_toggle_->setVisible(!direct);
+    adv_box_->setVisible(!direct && adv_toggle_->isChecked());
+}
+
+void ParameterPanel::refreshPsOffsets()
+{
+    if (ps_off_[0] == nullptr) return;
+    const auto& l = layer();
+    std::vector<double> d;
+    if (l.uses_custom()) {
+        try {
+            d = Profile::ps_offsets(l.custom);
+        } catch (const std::exception&) {
+            d.clear();
+        }
+    }
+    for (std::size_t i = 0; i < ps_off_.size(); ++i) {
+        auto* sb = ps_off_[i];
+        const bool typing = sb->hasFocus() && sb->cleanText() != sb->textFromValue(sb->value());
+        sb->setEnabled(i < d.size());
+        if (i >= d.size() || typing) continue;
+        const QSignalBlocker b(sb);
+        sb->setValue(d[i]);
+    }
+}
+
+void ParameterPanel::requestPsMode(Profile::PsMode m)
+{
+    auto& l = layer();
+    if (!l.uses_custom() || l.custom.ps.mode == m) return;
+    if (m == Profile::PsMode::DirectOffsets) {
+        applyPsMode(m, false);
+        return;
+    }
+    // Offsets -> Law: no exact reverse; the user chooses, and the geometry may change
+    Profile::LawFit fit;
+    QString fit_text;
+    try {
+        fit = Profile::fit_law_to_direct_offsets(l.custom);
+        fit_text = QString::fromStdString(fit.message);
+    } catch (const std::exception& e) {
+        fit_text = QString("the law cannot be fitted: %1").arg(e.what());
+    }
+    QMessageBox box(QMessageBox::Warning, "Thickness Law", "Switching to the thickness law may change the geometry.", QMessageBox::NoButton, this);
+    box.setInformativeText(QString("Fit the law to the current offsets (%1), or use the stored law parameters (the offsets are set by the law "
+                                   "again).  The direct offsets are kept in the layer for a switch back.").arg(fit_text));
+    auto* b_fit = box.addButton("Fit the law to the offsets", QMessageBox::AcceptRole);
+    auto* b_old = box.addButton("Use the stored law parameters", QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() == b_fit && fit.params.ps.mode == Profile::PsMode::ThicknessLaw) applyPsMode(m, true);
+    else if (box.clickedButton() == b_old) applyPsMode(m, false);
+    else updatePsModeUi();  // cancelled: the selector shows the layer's mode again
+}
+
+void ParameterPanel::applyPsMode(Profile::PsMode m, bool fit_law)
+{
+    auto& l = layer();
+    if (!l.uses_custom() || l.custom.ps.mode == m) return;
+    QString msg;
+    if (m == Profile::PsMode::DirectOffsets) {
+        l.custom = Profile::law_to_direct_offsets(l.custom);
+        msg = "<span style='color:#1e8449'>Direct offsets from the thickness law: the geometry is unchanged.</span>";
+    } else if (fit_law) {
+        const auto fit = Profile::fit_law_to_direct_offsets(l.custom);
+        l.custom = fit.params;
+        msg = QString("<span style='color:%1'>Thickness law fitted to the offsets: %2.</span>")
+                  .arg(fit.converged ? "#1e8449" : "#b9770e", QString::fromStdString(fit.message));
+    } else {
+        l.custom.ps.mode = Profile::PsMode::ThicknessLaw;
+        msg = "<span style='color:#b9770e'>Thickness law with its stored parameters: the geometry may have changed.</span>";
+    }
+    sync();  // also cancels a pending physical edit
+    ps_status_->setText(msg);
+    changed();
 }
 
 QString ParameterPanel::physicalUnavailable() const
 {
     const auto& l = s_.design.layers[static_cast<std::size_t>(std::clamp(s_.active_layer, 0, static_cast<int>(s_.design.layers.size()) - 1))];
-    if (!l.uses_custom()) return "The layer is a NACA 65 section: the Physical mode edits Custom profiles.";
-    if (l.custom.ps.mprime_ctrl.size() != 3)
-        return QString("The profile has %1 PS control stations: the Physical mode needs exactly three.").arg(l.custom.ps.mprime_ctrl.size());
+    if (!l.uses_custom()) return "The layer is a NACA 65 section: the physical thickness is edited on Custom profiles.";
+    if (l.custom.ps.mode == Profile::PsMode::ThicknessLaw && l.custom.ps.mprime_ctrl.size() != 3)
+        return QString("The profile has %1 PS control stations: the thickness-law solve needs exactly three.").arg(l.custom.ps.mprime_ctrl.size());
+    if (l.custom.ps.mode == Profile::PsMode::DirectOffsets && l.custom.ps.mprime_ctrl.size() < 2)
+        return "The direct-offset solve needs at least two PS stations.";
     return {};
 }
 
@@ -765,7 +959,11 @@ void ParameterPanel::refreshPhysical()
     }
 }
 
-void ParameterPanel::resultUpdated() { refreshPhysical(); }
+void ParameterPanel::resultUpdated()
+{
+    refreshPhysical();
+    refreshPsOffsets();
+}
 
 void ParameterPanel::cancelPhysicalEdit()
 {
@@ -830,6 +1028,7 @@ void ParameterPanel::solvePhysical()
     }
     for (auto* sb : {phys_[0], phys_[1]}) sb->clearFocus();
     refreshPhysical();
+    refreshPsOffsets();
     changed();
 }
 

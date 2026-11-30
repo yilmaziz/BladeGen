@@ -47,6 +47,17 @@ private:
     double lo_, hi_;
 };
 
+/// NACA 65 herrig_round_te's TE radius: a drop-down of the three published radii, 0.15 %, 1 % and 2 % of the nominal
+/// chord (Naca65Params::te_radius 0.0015, 0.01, 0.02; validate() accepts no other).  Shared by the Designer's NACA box
+/// and the TURBOlenza blade page.
+[[nodiscard]] QComboBox* makeTeRadiusCombo(QWidget* parent);
+/// Shows the radius r without a signal: its item, or, for a value of a loaded design that is none of the three, an extra
+/// item that shows it and flags it invalid.  The value is not changed or clamped: the section of that layer is refused
+/// when it is built (Naca65Params::validate), like any other invalid parameter.
+void setTeRadiusCombo(QComboBox* c, double r);
+/// The radius of item i of a makeTeRadiusCombo combo.
+[[nodiscard]] double teRadiusOf(const QComboBox* c, int i);
+
 class ParameterPanel : public QWidget
 {
     Q_OBJECT
@@ -106,7 +117,9 @@ private:
     QComboBox* method_ = nullptr;
     Knob *stagger_ = nullptr, *theta_le_ = nullptr, *solidity_ = nullptr, *cl0_ = nullptr, *tc_ = nullptr, *chord_scale_ = nullptr;
     QComboBox* variant_ = nullptr;
-    Knob* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
+    QComboBox* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
+    QLabel* te_point_ = nullptr;  ///< NACA 65 herrig_round_te: te_point_x and the nominal chord (readout)
+    void refreshTePoint();
     QPushButton* fit_ = nullptr;
     QLabel* fit_status_ = nullptr;
     QGroupBox *naca_box_ = nullptr, *custom_box_ = nullptr;

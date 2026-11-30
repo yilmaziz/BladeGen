@@ -89,6 +89,41 @@ double Knob::value() const { return spin_->value(); }
 // ─────────────────────────────────────────────────────────────────────────────
 
 namespace {
+constexpr int kTeRadii = 3;
+constexpr double kTeRadius[kTeRadii] = {0.0015, 0.01, 0.02};  // Naca65Params::validate's herrig_round_te radii
+}  // namespace
+
+QComboBox* makeTeRadiusCombo(QWidget* parent)
+{
+    auto* c = new QComboBox(parent);
+    c->addItem("TE_r 0.15 % c (NACA Report 1368 Table I, blower blade)", kTeRadius[0]);
+    c->addItem("TE_r 1 % c (RM L51J16 Table V)", kTeRadius[1]);
+    c->addItem("TE_r 2 % c (RM L51J16 Table V)", kTeRadius[2]);
+    c->setToolTip("herrig_round_te: radius of the circular TE in nominal chords; only the three published radii exist. "
+                  "0.15 %: the TE point lies at x = 1.0014876 nominal chords (te_point_x), so BladeGen's chord (LE to TE "
+                  "point) is 1.0014876 nominal chords");
+    return c;
+}
+
+void setTeRadiusCombo(QComboBox* c, double r)
+{
+    const QSignalBlocker block(c);
+    while (c->count() > kTeRadii) c->removeItem(kTeRadii);  // a flagged value of an earlier sync
+    for (int i = 0; i < kTeRadii; ++i)
+        if (std::abs(r - kTeRadius[i]) <= 1e-12) {  // validate()'s tolerance
+            c->setCurrentIndex(i);
+            return;
+        }
+    // not one of the three (a loaded design file): shown as it is and flagged; the layer keeps it and is refused
+    c->addItem(QString("TE_r %1 c: not valid (0.0015, 0.01 or 0.02)").arg(r, 0, 'g', 10), r);
+    c->setCurrentIndex(kTeRadii);
+}
+
+double teRadiusOf(const QComboBox* c, int i) { return c->itemData(i).toDouble(); }
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
 
 QDoubleSpinBox* coord(QWidget* parent)
 {
@@ -376,11 +411,22 @@ QWidget* ParameterPanel::layerPage()
                          "(Report 1368 Table I / RM L51J16 Table V thickness; TE_r 0.0015, 0.01 or 0.02 c; t/c 0.10)");
     vr->addWidget(variant_, 1);
     nl->addLayout(vr);
-    te_r_ = new Knob("TE_r (TE circle radius / c)", 0.0015, 0.02, 4, naca_box_,
-                     "herrig_round_te: radius of the circular TE, nominal chord fractions (0.0015, 0.01, 0.02)");
+    te_r_ = makeTeRadiusCombo(naca_box_);
     te_r_->setVisible(false);
     nl->addWidget(te_r_);
-    connect(te_r_, &Knob::changed, this, [this](double x) { layer().naca.te_radius = x; changed(); });
+    connect(te_r_, &QComboBox::activated, this, [this](int i) {
+        layer().naca.te_radius = teRadiusOf(te_r_, i);
+        changed();
+    });
+    te_point_ = new QLabel(naca_box_);
+    te_point_->setWordWrap(true);
+    te_point_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    te_point_->setToolTip("te_point_x: the TE point's x in nominal chords (the tables' 0 .. 100 % chord). BladeGen's "
+                          "chord of this layer (LE to TE point) is te_point_x nominal chords. Assumed, not confirmed: a "
+                          "chord from the literature for the 0.15 % section (Dunavant's 0.127 m) is the nominal chord. "
+                          "TURBOlenza's planar cascade takes the nominal chord and solidity and applies the factor itself");
+    te_point_->setVisible(false);
+    nl->addWidget(te_point_);
     fit_ = new QPushButton("Fit custom parameters to this NACA 65 section", naca_box_);
     fit_status_ = new QLabel(naca_box_);
     fit_status_->setWordWrap(true);
@@ -392,6 +438,7 @@ QWidget* ParameterPanel::layerPage()
         if (syncing_) return;
         layer().naca.variant = Naca::variant_from_string(t.toStdString());
         te_r_->setVisible(layer().naca.variant == Naca::Variant::HerrigRoundTe);
+        te_point_->setVisible(false);  // until the new section is evaluated (resultUpdated)
         changed();
     });
     connect(fit_, &QPushButton::clicked, this, [this] { emit fitRequested(); });
@@ -565,8 +612,9 @@ void ParameterPanel::sync()
     cl0_->setValue(l.naca.cl0);
     tc_->setValue(l.naca.t_max_over_c);
     variant_->setCurrentText(QString::fromStdString(Naca::to_string(l.naca.variant)));
-    te_r_->setValue(l.naca.te_radius);
+    setTeRadiusCombo(te_r_, l.naca.te_radius);
     te_r_->setVisible(l.naca.variant == Naca::Variant::HerrigRoundTe);
+    refreshTePoint();
     for (auto& [name, k] : custom_) k->setValue(Profile::get_param(l.custom, name));
     for (std::size_t i = 0; i < ps_ctrl_.size(); ++i) {
         ps_ctrl_[i]->setEnabled(i < l.custom.ps.mprime_ctrl.size());
@@ -1022,6 +1070,27 @@ void ParameterPanel::resultUpdated()
 {
     refreshPhysical();
     refreshPsOffsets();
+    refreshTePoint();
+}
+
+void ParameterPanel::refreshTePoint()
+{
+    // the NACA section readout: herrig_round_te's TE point and the nominal chord of the evaluated layer
+    const auto& l = layer();
+    const auto R = s_.result;
+    const auto k = static_cast<std::size_t>(std::clamp(s_.active_layer, 0, static_cast<int>(s_.design.layers.size()) - 1));
+    const bool herrig = !l.uses_custom() && l.naca.variant == Naca::Variant::HerrigRoundTe;
+    if (!herrig || !R || k >= R->layers.size() || !R->layers[k].section) {
+        te_point_->setVisible(false);
+        return;
+    }
+    const auto& L = R->layers[k];
+    const double x = L.section->te_point_x;
+    te_point_->setText(QString("TE point x = %1 c_nom: chord LE → TE point %2 mm = %1 × nominal chord %3 mm")
+                           .arg(x, 0, 'f', 7)
+                           .arg(L.chord, 0, 'g', 7)
+                           .arg(L.chord / x, 0, 'g', 7));
+    te_point_->setVisible(true);
 }
 
 void ParameterPanel::cancelPhysicalEdit()

@@ -300,6 +300,9 @@ struct Section2D
     Profile::CamberLine camber;
     std::string designation;          ///< "NACA 65-(12A10)10 (kovach_sandercock)" / "Custom"
     double le_radius = 0.0, te_radius = 0.0, area = 0.0;
+    /// NACA 65 herrig_round_te: the TE point's x in nominal chords (one chord of this section = te_point_x nominal
+    /// chords, Naca65Metadata::te_point_x); exactly 1 for every other section, custom ones included.
+    double te_point_x = 1.0;
     std::optional<double> deviation_rms; ///< NACA 65 + Custom: RMS distance custom -> NACA sides
     /// NACA 65 sections: equivalent circular-arc chi_LE, chi_TE [deg] (Aungier Eq. 4-6).  The
     /// A10 mean line's own slope is logarithmic at its ends, so its LE / TE tangent is steeper.

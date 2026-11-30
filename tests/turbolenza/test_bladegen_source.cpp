@@ -338,3 +338,67 @@ TEST_CASE("BladeGen's NACA 65-(12A10)10 against v1's frozen C2 curves", "[turbol
         CHECK(worst < 1e-3);
     }
 }
+
+TEST_CASE("the nominal chord: herrig_round_te 0.0015 is solved at te_point_x c_nom, pitch kept; every other section at c_nom",
+          "[turbolenza][bladegen][nominal_chord]")
+{
+    namespace N = BladeGen::Naca;
+    D::Evaluator ev;
+    auto herrig = naca_layer(1.2, 0.10, N::Variant::HerrigRoundTe);
+    herrig.naca.te_radius = 0.0015;
+    const double tpx = N::Naca65Section(herrig.naca).metadata().te_point_x;
+    REQUIRE(tpx > 1.0014);
+    REQUIRE(tpx < 1.0016);
+    const double c_nom = 0.127, sigma_nom = 1.25;  // Dunavant's chord (assumed nominal) and some solidity
+    const T::NominalChord nc{c_nom, sigma_nom, T::nominal_chord_factor(herrig, ev)};
+    CHECK(nc.factor == tpx);
+    CHECK(nc.chord() == Catch::Approx(tpx * c_nom).epsilon(1e-15));
+    CHECK(nc.solidity() == Catch::Approx(tpx * sigma_nom).epsilon(1e-15));
+    CHECK(nc.pitch() == c_nom / sigma_nom);                                       // the nominal pitch, kept
+    CHECK(nc.chord() / nc.solidity() == Catch::Approx(c_nom / sigma_nom).epsilon(1e-15));
+    CHECK(nc.chord_nominal == c_nom);  // nothing written back
+    CHECK(nc.solidity_nominal == sigma_nom);
+    // the physical blade the solver gets (BladeGen's chord-normalized samples, which the section is fitted to, times the
+    // solver's chord) is the nominal construction times c_nom: the factor applied once.  Not applied (chord c_nom) or
+    // applied twice (tpx^2 c_nom) moves the surface by ~1e-4 c_nom here, 1000 times the tolerance
+    const N::Naca65Section nominal(herrig.naca);
+    for (const auto side : {P::Side::Suction, P::Side::Pressure}) {
+        const auto smp = T::sample_layer_side(herrig, ev, side, 200, 8000);
+        CHECK(smp.xy.back().m * nc.chord() == Catch::Approx(tpx * c_nom).epsilon(1e-15));  // the TE point, x = 1.00149 c_nom
+        for (double x : {0.2, 0.5, 0.8, 0.95}) {
+            const BladeGen::Math::Vec2 Pn = nominal.surface(x, side == P::Side::Suction ? 1.0 : -1.0)[0] * c_nom;  // nominal [m]
+            std::size_t i = 1;
+            while (i + 1 < smp.xy.size() && smp.xy[i].m * nc.chord() < Pn.x()) ++i;
+            const double x0 = smp.xy[i - 1].m * nc.chord(), x1 = smp.xy[i].m * nc.chord();
+            const double y0 = smp.xy[i - 1].y * nc.chord(), y1 = smp.xy[i].y * nc.chord();
+            const double y = y0 + (y1 - y0) * (Pn.x() - x0) / (x1 - x0);
+            CAPTURE(x, y, Pn.y());
+            CHECK(std::abs(y - Pn.y()) < 1e-7 * c_nom);
+        }
+    }
+    // the factor is exactly 1 for every other section: chord and solidity pass through bit for bit
+    std::vector<D::Layer> others = {naca_layer(1.2, 0.10, N::Variant::KovachSandercock), naca_layer(1.2, 0.10, N::Variant::EmeryBase),
+                                    naca_layer(1.2, 0.10, N::Variant::HerrigRoundTe), naca_layer(1.2, 0.10, N::Variant::HerrigRoundTe),
+                                    custom_layer(BladeGen::Profile::ProfileParams::naca65_1210()), D::dunavant_naca65_12a10_layer()};
+    others[2].naca.te_radius = 0.01;
+    others[3].naca.te_radius = 0.02;
+    auto fitted = custom_layer(BladeGen::Profile::ProfileParams::naca65_1210());  // NACA 65 + Custom fitted to the 0.0015
+    fitted.method = D::Method::Naca65Custom;
+    fitted.naca = herrig.naca;
+    fitted.fitted_to = herrig.naca;
+    others.push_back(fitted);
+    auto custom_with_herrig = others[4];  // a Custom layer whose (unused) NACA parameters are the 0.0015 section
+    custom_with_herrig.naca = herrig.naca;
+    others.push_back(custom_with_herrig);
+    for (const auto& l : others) {
+        const double f = T::nominal_chord_factor(l, ev);
+        CHECK(f == 1.0);
+        const T::NominalChord o{0.1234567, 1.3579, f};
+        CHECK(o.chord() == 0.1234567);
+        CHECK(o.solidity() == 1.3579);
+    }
+    // an invalid herrig_round_te section is refused, not clamped
+    auto bad = herrig;
+    bad.naca.te_radius = 0.015;
+    CHECK_THROWS_AS(T::nominal_chord_factor(bad, ev), std::invalid_argument);
+}

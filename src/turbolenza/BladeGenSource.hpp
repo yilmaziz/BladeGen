@@ -106,6 +106,42 @@ struct SectionFitReport
 [[nodiscard]] BladeSection section_from_layer(const Design::Layer& layer, Design::Evaluator& ev,
                                               SectionFitReport* report = nullptr, const SideFitOptions& opt = {});
 
+// ── the nominal chord (planar cascade) ──────────────────────────────────────
+//
+// The section reaches the solver chord-normalized in BladeGen's frame: LE point (0, 0), TE point (1, 0)
+// (section_from_layer fits BladeGen's own samples, nothing rescales them).  For every section but one, BladeGen's
+// chord IS the nominal chord of the published tables.  The exception is NACA 65 herrig_round_te with te_radius
+// 0.0015 (Report 1368 Table I): its TE circle crosses the chord line at x = te_point_x = 1.0014876 nominal chords,
+// and BladeGen's samples are divided by te_point_x so that point is (1, 0) (Naca65.hpp).  One section chord is
+// therefore te_point_x nominal chords.  The user gives the nominal chord c_nom and the nominal solidity sigma_nom
+// (pitch s = c_nom / sigma_nom); the solver needs its own chord and solidity for the SAME blade and pitch:
+//   c = te_point_x c_nom,   sigma = c / s = te_point_x sigma_nom,   s unchanged.
+// ASSUMED, NOT CONFIRMED: a nominal chord taken from the literature for this section (Dunavant's 0.127 m) is the
+// nominal 0 .. 100 % chord of the tables, not the LE-to-TE-point length.  If it were the latter, the factor would be 1.
+//
+// Double scaling cannot happen by construction: NominalChord holds only the user's nominal values and the factor, the
+// corrected values are derived from them on every call, and nothing writes a corrected value back.  The factor is
+// exactly 1.0 for every other section (kovach_sandercock, emery_base, herrig_round_te 0.01 / 0.02, Custom, NACA 65 +
+// Custom even when fitted to the 0.0015 section: its own fit is the section), so their chord and solidity pass through
+// unchanged, bit for bit (1.0 * x == x).  The stream-surface (layer) mode is not affected: there the chord and the
+// pitch are BladeGen's placed blade's.
+
+/// te_point_x of the layer's section (see above): the NACA 65 herrig_round_te metadata's for a layer that uses the NACA
+/// section, exactly 1.0 otherwise.  Throws what BladeGen throws for an invalid NACA 65 section (e.g. a te_radius other
+/// than 0.0015, 0.01, 0.02).
+[[nodiscard]] double nominal_chord_factor(const Design::Layer& layer, Design::Evaluator& ev);
+
+/// The user's nominal chord and solidity of a planar cascade and the solver's (see above).
+struct NominalChord
+{
+    double chord_nominal = 1.0;     ///< c_nom [m]: the user's input, never overwritten
+    double solidity_nominal = 1.0;  ///< sigma_nom = c_nom / s: the user's input, never overwritten
+    double factor = 1.0;            ///< nominal_chord_factor of the section
+    [[nodiscard]] double pitch() const { return chord_nominal / solidity_nominal; }  ///< s, the same for both
+    [[nodiscard]] double chord() const { return factor * chord_nominal; }            ///< the solver's c (c_ref)
+    [[nodiscard]] double solidity() const { return factor * solidity_nominal; }      ///< the solver's sigma = c / s
+};
+
 // ── the blade on its stream surface (not in v1) ──────────────────────────────
 //
 // stream_surface_blade: the layer's section as BladeGen places it on its stream surface (the user's

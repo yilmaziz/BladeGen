@@ -533,7 +533,8 @@ Section2D build_section2d(const Layer& layer, const Naca::Naca65Section* naca, c
         if (!naca) throw std::logic_error("build_section2d: NACA 65 layer without its section");
         s.quality = Naca::check_quality(*naca);
         s.loop = naca->sample_loop(mesh.n_edge, mesh.n_body);
-        s.designation = naca->metadata().designation + " (" + Naca::to_string(layer.naca.variant) + ")";
+        s.designation = Naca::section_label(*naca);
+        s.te_point_x = naca->metadata().te_point_x;
         s.le_radius = naca->metadata().le_radius;
         s.te_radius = naca->metadata().te_radius;
         s.equivalent_arc_deg = std::array<double, 2>{Math::rad2deg(naca->metadata().chi_le), Math::rad2deg(naca->metadata().chi_te)};

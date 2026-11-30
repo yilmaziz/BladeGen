@@ -129,6 +129,9 @@ private:
     void meshFinished();
     void updateSolverEnabled();
     [[nodiscard]] BladeGen::Turbolenza::CaseSettings settings() const;
+    /// The Cascade page's nominal chord and solidity with the section's factor (BladeGenSource.hpp NominalChord): the
+    /// only source of the solver's planar chord and solidity.  Throws what nominal_chord_factor throws.
+    [[nodiscard]] BladeGen::Turbolenza::NominalChord nominalChord() const;
     void setCascadeDefaults(double stagger_deg, double solidity);
 
     // section / cascade
@@ -179,7 +182,7 @@ private:
     void saveStudyDialog();
 
     Session& s_;
-    BladeGen::Design::Evaluator ev_;
+    mutable BladeGen::Design::Evaluator ev_;  // a cache (mutable: nominalChord() reads the section's te_point_x)
     BladeGen::Design::Layer layer_;
     int source_layer_ = 2;
     bool syncing_ = false;
@@ -208,7 +211,7 @@ private:
     // blade page
     QComboBox *layer_combo_ = nullptr, *method_ = nullptr, *variant_ = nullptr, *connector_ = nullptr;
     Knob *cl0_ = nullptr, *tc_ = nullptr;
-    Knob* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
+    QComboBox* te_r_ = nullptr;  ///< NACA 65 herrig_round_te: the TE circle radius (shown for that variant only)
     QGroupBox *naca_box_ = nullptr, *custom_box_ = nullptr;
     std::vector<std::pair<std::string, Knob*>> custom_;
     std::vector<Knob*> ps_ctrl_;
@@ -220,6 +223,7 @@ private:
 
     // cascade page
     QDoubleSpinBox *chord_ = nullptr, *solidity_ = nullptr, *stagger_ = nullptr, *beta1_ = nullptr, *mach1_ = nullptr;
+    QLabel* chord_eff_ = nullptr;  ///< read-only: the solver's chord and solidity (nominalChord) and the factor
     QDoubleSpinBox *pt_ = nullptr, *tt_ = nullptr, *gamma_ = nullptr, *gas_r_ = nullptr, *omega_ = nullptr, *mdot_ = nullptr;
     QCheckBox *mach_given_ = nullptr, *mdot_given_ = nullptr;
     QDoubleSpinBox *re_ref_ = nullptr, *m_ref_ = nullptr;

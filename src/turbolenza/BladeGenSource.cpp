@@ -316,6 +316,15 @@ SideSample sample_layer_side(const Design::Layer& layer, Design::Evaluator& ev, 
     return to_side_sample(naca->sample_side(side, n_edge, n_body), side);
 }
 
+double nominal_chord_factor(const Design::Layer& layer, Design::Evaluator& ev)
+{
+    // the one place the nominal-chord factor is found (BladeGenSource.hpp): only a layer that uses the NACA section, and
+    // of those only herrig_round_te 0.0015, has te_point_x != 1.  ASSUMED, NOT CONFIRMED: the user's chord (Dunavant's
+    // 0.127 m) is the tables' nominal 0 .. 100 % chord, so the solver's chord is te_point_x times it.
+    if (layer.uses_custom() || layer.naca.variant != Naca::Variant::HerrigRoundTe) return 1.0;
+    return ev.naca(layer.naca)->metadata().te_point_x;
+}
+
 namespace {
 
 /// The section's designation, blade angles chi_le / chi_te and edge metadata (see the file comment).
@@ -338,7 +347,7 @@ void section_metadata(const Design::Layer& layer, Design::Evaluator& ev, BladeSe
     } else {
         const auto naca = ev.naca(layer.naca);
         const auto& m = naca->metadata();
-        b.designation = m.designation + " (" + Naca::to_string(layer.naca.variant) + ")";
+        b.designation = Naca::section_label(*naca);
         const auto arc = Naca::equivalent_arc_angles(layer.naca.cl0);
         b.chi_le = arc[1];
         b.chi_te = arc[2];

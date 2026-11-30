@@ -142,7 +142,7 @@ QWidget* TurbolenzaWindow::bladePage()
     variant_->addItems({"kovach_sandercock", "emery_base", "herrig_round_te"});
     vr->addWidget(variant_, 1);
     nl->addLayout(vr);
-    te_r_ = new Knob("TE_r (TE circle radius / c)", 0.0015, 0.02, 4, naca_box_);
+    te_r_ = makeTeRadiusCombo(naca_box_);
     te_r_->setVisible(false);
     nl->addWidget(te_r_);
     fit_button_ = new QPushButton("Fit custom parameters to this NACA 65 section", naca_box_);
@@ -162,8 +162,8 @@ QWidget* TurbolenzaWindow::bladePage()
         te_r_->setVisible(layer_.naca.variant == Naca::Variant::HerrigRoundTe);
         bladeChanged();
     });
-    connect(te_r_, &Knob::changed, this, [this](double x) {
-        layer_.naca.te_radius = x;
+    connect(te_r_, &QComboBox::activated, this, [this](int i) {
+        layer_.naca.te_radius = teRadiusOf(te_r_, i);
         bladeChanged();
     });
     connect(fit_button_, &QPushButton::clicked, this, [this] {
@@ -258,7 +258,7 @@ void TurbolenzaWindow::syncBlade()
     cl0_->setValue(layer_.naca.cl0);
     tc_->setValue(layer_.naca.t_max_over_c);
     variant_->setCurrentText(QString::fromStdString(Naca::to_string(layer_.naca.variant)));
-    te_r_->setValue(layer_.naca.te_radius);
+    setTeRadiusCombo(te_r_, layer_.naca.te_radius);
     te_r_->setVisible(layer_.naca.variant == Naca::Variant::HerrigRoundTe);
     for (auto& [name, k] : custom_) k->setValue(Profile::get_param(layer_.custom, name));
     for (std::size_t i = 0; i < ps_ctrl_.size(); ++i) {
@@ -307,6 +307,10 @@ void TurbolenzaWindow::refreshProfile()
                         .arg(cam.max_thickness_x, 0, 'f', 4)
                         .arg(cam.angle_deg.front(), 0, 'f', 3)
                         .arg(-cam.angle_deg.back(), 0, 'f', 3);
+        if (sec->te_point_x != 1.0)
+            t += QString("<br>TE point at x = %1 c_nom: the section's chord (LE → TE point) is %1 nominal chords; the "
+                         "Cascade page's chord and solidity are nominal, the solver's are %1 times them")
+                     .arg(sec->te_point_x, 0, 'f', 7);
         if (sec->equivalent_arc_deg)
             t += QString("<br>equivalent circular arc (Aungier Eq. 4-6, TURBOlenza's χ): χ_LE = χ_TE = %1°").arg((*sec->equivalent_arc_deg)[0], 0, 'f', 4);
         else
@@ -342,8 +346,21 @@ QWidget* TurbolenzaWindow::cascadePage()
     chord_ = dspin(g, 1e-4, 100.0, 5, 0.01, "m");
     solidity_ = dspin(g, 0.05, 10.0, 4, 0.01);
     stagger_ = dspin(g, -85.0, 85.0, 3, 0.5, "deg");
-    f->addRow("chord c (true, the solver's c_ref)", chord_);
-    f->addRow("solidity σ = c / s", solidity_);
+    const QString nominal_tip =
+        "Nominal values, the ones you give: the chord of the section's tables (0 .. 100 % c) and sigma = c_nom / s. The "
+        "pitch s = c_nom / sigma_nom is kept. For every section but NACA 65 herrig_round_te 0.15 % the solver uses them "
+        "unchanged. herrig_round_te 0.15 % (Report 1368 Table I) ends at x = 1.0014876 c_nom (its TE point), so the solver "
+        "uses c = 1.0014876 c_nom and sigma = c / s = 1.0014876 sigma_nom (shown below, read-only; applied once, from these "
+        "fields). Assumed, not confirmed: a chord from the literature for that section (Dunavant's 0.127 m) is the nominal "
+        "0 .. 100 % chord, not the LE-to-TE-point length.";
+    chord_->setToolTip(nominal_tip);
+    solidity_->setToolTip(nominal_tip);
+    chord_eff_ = new QLabel(g);
+    chord_eff_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    chord_eff_->setToolTip(nominal_tip);
+    f->addRow("chord c_nom (nominal)", chord_);
+    f->addRow("solidity σ_nom = c_nom / s (nominal)", solidity_);
+    f->addRow("solver (corrected, read-only)", chord_eff_);
     f->addRow("stagger γ (from axial)", stagger_);
     v->addWidget(g);
     auto* fl = new QGroupBox("Inlet flow and gas", left);
@@ -497,20 +514,26 @@ void TurbolenzaWindow::setP0FromReynolds()
 {
     try {
         const T::SutherlandLaw air;
-        const double P0 = T::total_pressure_for_reynolds(re_ref_->value(), m_ref_->value(), tt_->value(), chord_->value(),
+        const double c_ref = nominalChord().chord();  // the solver's planar chord (c_nom unless herrig_round_te 0.15 %)
+        const double P0 = T::total_pressure_for_reynolds(re_ref_->value(), m_ref_->value(), tt_->value(), c_ref,
                                                          gamma_->value(), gas_r_->value(), air);
         pt_->setValue(P0);
         QString t = QString("Pt = %1 Pa gives Re = %2 at M = %3").arg(P0, 0, 'f', 2).arg(re_ref_->value(), 0, 'g', 7).arg(m_ref_->value());
         if (mach_given_->isChecked())
             t += QString("; at the case's M1 = %1: Re = %2")
                      .arg(mach1_->value())
-                     .arg(T::chord_reynolds_number(mach1_->value(), pt_->value(), tt_->value(), chord_->value(), gamma_->value(),
+                     .arg(T::chord_reynolds_number(mach1_->value(), pt_->value(), tt_->value(), c_ref, gamma_->value(),
                                                    gas_r_->value(), air),
                           0, 'g', 7);
         re_info_->setText(t);
     } catch (const std::exception& e) {
         re_info_->setText(QString("<span style='color:#b00'>%1</span>").arg(e.what()));
     }
+}
+
+T::NominalChord TurbolenzaWindow::nominalChord() const
+{
+    return {chord_->value(), solidity_->value(), T::nominal_chord_factor(layer_, ev_)};
 }
 
 void TurbolenzaWindow::setCascadeDefaults(double stagger_deg, double solidity)
@@ -586,6 +609,7 @@ void TurbolenzaWindow::setDerivedOmega(double omega)
 void TurbolenzaWindow::refreshCascade()
 {
     if (layerMode()) {  // not in v1: the blade on the layer's stream surface
+        chord_eff_->setText("the placed blade's (stream surface): no nominal-chord correction");
         const auto* b = streamBlade();
         QString t = "<b>derived (the BladeGen layer on its stream surface)</b>";
         if (!b) {
@@ -656,14 +680,23 @@ void TurbolenzaWindow::refreshCascade()
                                           : "");
     setDerivedOmega(0.0);
     const auto* sec = section();
-    const double chord = chord_->value(), sol = solidity_->value(), b1 = beta1_->value(), gam = stagger_->value();
-    QString t = QString("<b>derived</b><br>pitch s = c / σ = %1 m<br>angle of attack β1 - γ = %2°").arg(chord / sol, 0, 'g', 7).arg(b1 - gam, 0, 'f', 4);
+    const double b1 = beta1_->value(), gam = stagger_->value();
     if (!sec) {
-        derived_->setText(t + QString("<br><span style='color:#b00'>the section cannot be built: %1</span>").arg(section_error_));
+        chord_eff_->setText("—");
+        derived_->setText(QString("<b>derived</b><br>angle of attack β1 - γ = %1°<br><span style='color:#b00'>the section cannot be "
+                                  "built: %2</span>").arg(b1 - gam, 0, 'f', 4).arg(section_error_));
         return;
     }
+    QString t;
     try {
-        if (!cascade_) cascade_ = T::make_cascade(*sec, sol, gam);
+        // the solver's chord and solidity: derived from the nominal fields on every refresh, never written back
+        const auto nc = nominalChord();
+        chord_eff_->setText(QString("c = %1 m, σ = %2 (factor te_point_x = %3)")
+                                .arg(nc.chord(), 0, 'g', 9)
+                                .arg(nc.solidity(), 0, 'g', 9)
+                                .arg(nc.factor, 0, 'g', 9));
+        t = QString("<b>derived</b><br>pitch s = c_nom / σ_nom = c / σ = %1 m<br>angle of attack β1 - γ = %2°").arg(nc.pitch(), 0, 'g', 7).arg(b1 - gam, 0, 'f', 4);
+        if (!cascade_) cascade_ = T::make_cascade(*sec, nc.solidity(), gam);
         const auto& c = *cascade_;
         t += QString("<br>χ_LE %1°, χ_TE %2° (camber %3°)<br>κ_LE = γ + χ_LE = %4°, κ_TE = γ - χ_TE = %5°"
                      "<br>incidence β1 - κ_LE = %6°<br>throat o/s = %7, o/c = %8")
@@ -1075,8 +1108,12 @@ T::CaseSettings TurbolenzaWindow::settings() const
     s.rpm = rpm_->value();
     s.inlet_absolute_flow_angle_deg = alpha1_->value();
     s.inlet_absolute_mach = mach_abs_->value();
-    s.chord = chord_->value();
-    s.solidity = solidity_->value();
+    // planar cascade: the solver's chord and solidity from the nominal fields (BladeGenSource.hpp NominalChord: the
+    // factor te_point_x, 1 for every section but herrig_round_te 0.15 %, applied here and only here; the nominal-chord
+    // assumption is stated there).  The stream-surface mode replaces both by the placed blade's (build_case)
+    const auto nc = nominalChord();
+    s.chord = nc.chord();
+    s.solidity = nc.solidity();
     s.stagger_deg = stagger_->value();
     s.inlet_mach = mach_given_->isChecked() ? std::optional<double>(mach1_->value()) : std::nullopt;
     s.inlet_flow_angle_deg = beta1_->value();

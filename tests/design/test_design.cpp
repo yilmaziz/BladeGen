@@ -214,6 +214,37 @@ TEST_CASE("Design JSON: the NACA 65 te_radius (herrig_round_te) round trips; fil
     Evaluator ev;
     d.layers[0].fitted_to.reset();
     CHECK(ev.evaluate(d).ok());
+    // a file with a herrig_round_te te_radius that is none of 0.0015 / 0.01 / 0.02 is refused when it is read (as any
+    // other invalid parameter: BladeDesign::validate), never clamped; a design holding one is reported by the evaluator
+    auto badj = j;
+    badj["layers"][2]["naca"]["te_radius"] = 0.015;
+    try {
+        (void)design_from_json(badj);
+        FAIL("an invalid te_radius was accepted");
+    } catch (const std::invalid_argument& e) {
+        CHECK(std::string(e.what()).find("te_radius") != std::string::npos);
+    }
+    auto bad = d;
+    bad.layers[2].naca.te_radius = 0.015;
+    const auto r = ev.evaluate(bad);
+    CHECK_FALSE(r.ok());
+    REQUIRE_FALSE(r.errors.empty());
+    CHECK(r.errors.front().find("te_radius") != std::string::npos);
+    CHECK(bad.layers[2].naca.te_radius == 0.015);  // the value is kept as given
+    // te_radius is ignored (and not checked) by the other variants: such files load unchanged
+    auto otherj = j;
+    otherj["layers"][2]["naca"]["variant"] = "emery_base";
+    otherj["layers"][2]["naca"]["te_radius"] = 0.015;
+    CHECK(design_from_json(otherj).layers[2].naca.te_radius == 0.015);
+    // the te_point_x of the evaluated sections: 1.0014876 for 0.0015, exactly 1 for the others
+    auto d15 = d;
+    d15.layers[2].naca.te_radius = 0.0015;
+    const auto r15 = ev.evaluate(d15);
+    REQUIRE(r15.ok());
+    CHECK(r15.layers[2].section->te_point_x == Approx(1.0014876090435747).epsilon(1e-12));
+    CHECK(r15.layers[1].section->te_point_x == 1.0);
+    CHECK(r15.layers[2].section->designation == "NACA 65-(12A10)10 (herrig_round_te, TE_r 0.0015 c_nom, TE point x = 1.0014876 c_nom)");
+    CHECK(r15.layers[1].section->designation == "NACA 65-(12A10)10 (herrig_round_te, TE_r 0.01 c_nom)");
 }
 
 TEST_CASE("Evaluator: invalid designs are reported, the cache reuses unchanged layers", "[design]")

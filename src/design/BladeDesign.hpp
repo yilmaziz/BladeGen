@@ -309,6 +309,9 @@ struct Section2D
     struct Control
     {
         std::vector<Vec2> le, ss, te, ps;
+        /// The construction's edge geometry (Profile2D::le_geometry / te_geometry, read only): the edge
+        /// circle has centre p_mid and radius b and passes through p_ss and p_ps.
+        Profile::EdgeGeometry le_edge{}, te_edge{};
     };
     std::optional<Control> control;
     std::optional<Profile::ThicknessSample> thickness_law;

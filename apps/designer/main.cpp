@@ -11,6 +11,7 @@
 //               views and saves their PNGs and the exported run into out_dir
 #include "DesignerWindow.hpp"
 #include "ParameterPanel.hpp"
+#include "PlotWidget.hpp"
 #include "design/BladeDesign.hpp"
 #include "profile/PhysicalThickness.hpp"
 #include "profile/Profile2D.hpp"
@@ -426,6 +427,36 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "self-test: the PS & Thickness tab does not show the layer (t_max %g vs %g, mode %d)\n", f_t->value(), m0.t_max,
                              psmode->currentIndex());
                 return 25;
+            }
+            // 0. the LE / TE circles of the Profile Section view are the construction's edge geometry:
+            //    centre p_mid, radius b, every plotted point at distance b, P_SS and P_PS on the circle
+            {
+                v->layer = k;
+                v->setContent(Designer::Content::ProfileSection);
+                QApplication::processEvents();
+                const BladeGen::Profile::Profile2D pe(lay.custom);
+                const auto& sec = *w.session().result->layers[static_cast<std::size_t>(k)].section;
+                int found = 0;
+                for (const auto& s : v->plotWidget()->series()) {
+                    const bool le = s.name.startsWith("LE circle"), te = s.name.startsWith("TE circle");
+                    if (!le && !te) continue;
+                    ++found;
+                    const auto& g = le ? pe.le_geometry() : pe.te_geometry();
+                    const auto& gs = le ? sec.control->le_edge : sec.control->te_edge;
+                    double worst = 0.0;
+                    for (const auto& q : s.pts) worst = std::max(worst, std::abs(std::hypot(q.x() - g.p_mid.x(), q.y() - g.p_mid.y()) - g.b));
+                    const double on_ss = std::abs((g.p_ss - g.p_mid).norm() - g.b), on_ps = std::abs((g.p_ps - g.p_mid).norm() - g.b);
+                    if (gs.p_mid != g.p_mid || gs.b != g.b || g.b != (le ? lay.custom.le.radius : lay.custom.te.radius) || s.pts.size() < 20 ||
+                        worst > 1e-12 || on_ss > 1e-12 || on_ps > 1e-12) {
+                        std::fprintf(stderr, "self-test: the %s circle is not the edge geometry (radius error %g, P_SS %g, P_PS %g)\n", le ? "LE" : "TE",
+                                     worst, on_ss, on_ps);
+                        return 50;
+                    }
+                }
+                if (found != 2) {
+                    std::fprintf(stderr, "self-test: %d edge circles in the Profile Section view (2 expected)\n", found);
+                    return 51;
+                }
             }
             // 1. Thickness Law: Enter on a focused t_max: one solve, the library's message kept
             const bool focused = focus(f_t);

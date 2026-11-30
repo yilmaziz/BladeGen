@@ -153,6 +153,16 @@ double edgeWindow(const Profile::QualityReport& q, bool le)
 
 }  // namespace
 
+QVector<QPointF> edgeCirclePoints(const Profile::EdgeGeometry& g, int n)
+{
+    QVector<QPointF> pts;
+    for (int i = 0; i <= n; ++i) {
+        const double t = 2.0 * Math::kPi * i / n;
+        pts << QPointF(g.p_mid.x() + g.b * std::cos(t), g.p_mid.y() + g.b * std::sin(t));
+    }
+    return pts;
+}
+
 QString contentName(Content c)
 {
     switch (c) {
@@ -617,6 +627,19 @@ void ContentView::buildPlot(bool refit)
             polygon(C.ps, "control polygon (drag the dots)", QColor(220, 30, 30, 150), false);
             polygon(C.le, "connector control points (fixed)", QColor(0, 150, 60, 150), true);
             polygon(C.te, "connector control points (fixed)", QColor(0, 150, 60, 150), false);
+            // the LE / TE circles of the construction's edge geometry (centre p_mid, radius b), with their centres
+            for (const auto* e : {&C.le_edge, &C.te_edge}) {
+                const bool le = e == &C.le_edge;
+                Series c;
+                c.name = QString("%1 circle (r = %2, centre %3, %4)").arg(le ? "LE" : "TE").arg(e->b, 0, 'f', 5)
+                             .arg(e->p_mid.x(), 0, 'f', 5).arg(e->p_mid.y(), 0, 'f', 5);
+                c.color = QColor(120, 120, 120);
+                c.style = Qt::DashLine;
+                c.width = 1.0;
+                c.pts = edgeCirclePoints(*e);
+                S << c;
+                M << PointMarker{QPointF(e->p_mid.x(), e->p_mid.y()), QColor(120, 120, 120), 'x', QString(), 3.0, 1.0};
+            }
             QVector<DragHandle> H;
             for (std::size_t i = 0; i < C.ss.size(); ++i) {
                 const bool free = i >= 1 && i + 1 < C.ss.size();

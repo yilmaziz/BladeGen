@@ -9,6 +9,7 @@
 
 #include <QWidget>
 
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -51,6 +52,8 @@ public:
     /// Set every widget from the session (after loading or switching the layer).
     void sync();
     void setFitStatus(const QString& t, bool running);
+    /// A new geometry result: the Physical thickness fields show the achieved values again.
+    void resultUpdated();
 
 signals:
     void designChanged();
@@ -97,6 +100,20 @@ private:
     std::vector<Knob*> ps_ctrl_;
     QComboBox* connector_ = nullptr;
     QCheckBox* enforce_c1_ = nullptr;
+    // Thickness tab: Control points (the six raw knobs) or Physical (measured values, three locked)
+    QWidget* thicknessModeWidget(QWidget* parent);
+    void setPhysicalMode(bool on);
+    void updateLocks();
+    void refreshPhysical();
+    void solvePhysical(int edited);
+    bool physical_ = false;
+    QComboBox* thick_mode_ = nullptr;
+    QWidget* phys_box_ = nullptr;
+    std::array<QCheckBox*, 4> lock_{};
+    std::array<QDoubleSpinBox*, 4> phys_{};
+    QDoubleSpinBox *x_le_ = nullptr, *x_te_ = nullptr;  ///< the stations of t*_LE, t*_TE (session only)
+    QLabel* phys_status_ = nullptr;
+    std::vector<Knob*> thick_knobs_;
     // blade
     QSpinBox *n_blades_ = nullptr, *rows_ = nullptr, *n_body_ = nullptr, *n_edge_ = nullptr;
     QDoubleSpinBox* clustering_ = nullptr;

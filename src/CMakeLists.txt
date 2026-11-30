@@ -14,6 +14,7 @@ set(BLADEGEN_SOURCES
     profile/Profile2D.cpp
     profile/Quality.cpp
     profile/Camber.cpp
+    profile/PhysicalThickness.cpp
     blade/Meridional.cpp
     blade/Blade.cpp
     blade/FlowPath.cpp

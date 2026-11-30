@@ -311,6 +311,7 @@ void DesignerWindow::onResult()
 {
     s_.result = engine_.latest();
     refreshViews();
+    panel_->resultUpdated();
     updateIssues();
     if (!s_.result) return;
     QStringList maps;

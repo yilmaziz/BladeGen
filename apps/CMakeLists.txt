@@ -31,6 +31,21 @@ if(BLADEGEN_BUILD_TESTS)
     set_tests_properties(cli_naca65 PROPERTIES PASS_REGULAR_EXPRESSION "NACA 65-.12A10.10 .emery_base.*[^1-9]0 errors")
     add_test(NAME cli_naca65_bad COMMAND bladegen_cli naca65 1.2 0.10 --variant dca)
     set_tests_properties(cli_naca65_bad PROPERTIES WILL_FAIL TRUE)
+    # --te-radius (herrig_round_te): honoured (0.0015: the TE point beyond x = 1; 0.02: at x = 1), refused when not
+    # one of 0.0015 / 0.01 / 0.02, refused for another variant, and the export carries it
+    add_test(NAME cli_naca65_te_radius_0015 COMMAND bladegen_cli naca65 1.2 0.10 --variant herrig_round_te --te-radius 0.0015)
+    set_tests_properties(cli_naca65_te_radius_0015 PROPERTIES PASS_REGULAR_EXPRESSION "TE_r 0.0015 c_nom, TE point x = 1.00148")
+    add_test(NAME cli_naca65_te_radius_002 COMMAND bladegen_cli naca65 1.2 0.10 --variant herrig_round_te --te-radius 0.02)
+    set_tests_properties(cli_naca65_te_radius_002 PROPERTIES PASS_REGULAR_EXPRESSION "TE_r 0.0200 c_nom, TE point x = 1.000000000")
+    add_test(NAME cli_naca65_te_radius_bad COMMAND bladegen_cli naca65 1.2 0.10 --variant herrig_round_te --te-radius 0.015)
+    add_test(NAME cli_naca65_te_radius_other COMMAND bladegen_cli naca65 1.2 0.10 --variant kovach_sandercock --te-radius 0.02)
+    set_tests_properties(cli_naca65_te_radius_bad cli_naca65_te_radius_other PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME cli_export_sections_te_radius COMMAND bladegen_cli export-sections naca65 1.2 0.10
+             --variant herrig_round_te --te-radius 0.0015 --chord 0.127 --stagger 30 --solidity 1)
+    set_tests_properties(cli_export_sections_te_radius PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\"te_radius\": 0.0015,[^{}]*\"te_point_x\": 1.00148")
+    set_tests_properties(cli_naca65_te_radius_0015 cli_naca65_te_radius_002 cli_naca65_te_radius_bad cli_naca65_te_radius_other
+                         cli_export_sections_te_radius PROPERTIES ENVIRONMENT "${_env}")
     # export-sections: a design file at the hub, a NACA 65 cascade, and refused input
     add_test(NAME cli_export_sections_design COMMAND bladegen_cli export-sections
              ${PROJECT_SOURCE_DIR}/data/rotor67/rotor67_bladegen.json --span 0 --out ${_out}_rotor67_hub_sections.json)

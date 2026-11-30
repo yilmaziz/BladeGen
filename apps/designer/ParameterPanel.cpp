@@ -437,6 +437,12 @@ QWidget* ParameterPanel::layerPage()
         layer().custom.thickness.enforce_c1 = on;
         changed();
     });
+    if (fam.count("Thickness distribution")) {
+        auto* both = new QPushButton("Thickness + section side by side", custom_box_);
+        both->setToolTip("opens (or raises) the \"Thickness, Current Layer\" and \"Profile Section (chord frame)\" views, left and right");
+        fam["Thickness distribution"]->addWidget(both);
+        connect(both, &QPushButton::clicked, this, [this] { emit thicknessSectionWanted(); });
+    }
     for (auto& [f, lay] : fam) lay->addStretch(1);
     cl->addWidget(tabs);
     auto* copy = new QPushButton("Copy this layer's profile to all layers", custom_box_);

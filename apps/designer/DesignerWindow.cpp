@@ -85,6 +85,7 @@ DesignerWindow::DesignerWindow()
     });
     connect(panel_, &ParameterPanel::activeLayerChanged, this, [this] { refreshViews(); });
     connect(panel_, &ParameterPanel::fitRequested, this, &DesignerWindow::startFit);
+    connect(panel_, &ParameterPanel::thicknessSectionWanted, this, &DesignerWindow::showThicknessAndSection);
     connect(&engine_, &Engine::finished, this, &DesignerWindow::onResult, Qt::QueuedConnection);
 
     buildMenus();
@@ -269,6 +270,29 @@ void DesignerWindow::arrangeGrid()
         s->setGeometry(x0, y0, x1 - x0, y1 - y0);
         ++k;
     }
+}
+
+void DesignerWindow::showThicknessAndSection()
+{
+    // the first open view of each content, or a new one
+    auto find = [this](Content c) -> QMdiSubWindow* {
+        for (auto* w : mdi_->subWindowList(QMdiArea::CreationOrder))
+            if (auto* v = qobject_cast<ContentView*>(w->widget()); v && !w->isHidden() && v->content() == c) return w;
+        addView(c);
+        return mdi_->subWindowList(QMdiArea::CreationOrder).back();
+    };
+    QMdiSubWindow* left = find(Content::ThicknessCurrent);
+    QMdiSubWindow* right = find(Content::ProfileSection);
+    grid_n_ = 0;  // a free layout: the equal-size grid no longer follows the viewport
+    const QSize a = mdi_->viewport()->size();
+    const int half = a.width() / 2;
+    left->showNormal();
+    right->showNormal();
+    left->setGeometry(0, 0, half, a.height());
+    right->setGeometry(half, 0, a.width() - half, a.height());
+    left->raise();
+    right->raise();
+    mdi_->setActiveSubWindow(right);
 }
 
 bool DesignerWindow::eventFilter(QObject* o, QEvent* e)

@@ -56,6 +56,8 @@ signals:
     void designChanged();
     void activeLayerChanged();
     void fitRequested();
+    /// The Thickness tab's button: show the current layer's thickness and section side by side.
+    void thicknessSectionWanted();
 
 private:
     QWidget* meridionalPage();

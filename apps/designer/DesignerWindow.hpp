@@ -64,6 +64,9 @@ private:
     void startFit();
     void updateTitle();
     void arrangeGrid();
+    /// Opens or raises the "Thickness, Current Layer" and "Profile Section (chord frame)" views
+    /// and places them in the left and right halves of the MDI area.
+    void showThicknessAndSection();
 
     Session s_;
     Engine engine_;

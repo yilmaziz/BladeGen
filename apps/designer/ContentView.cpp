@@ -234,7 +234,7 @@ void ContentView::setContent(Content c)
     plot_->proportional = shape;
     plot_->swapAxes = plot_->flipX = plot_->flipY = false;
     plot_->symlogY = c == Content::ProfileCurvature;
-    plot_->showLegend = true;
+    plot_->showLegend = c != Content::ProfileSection;  // the section plot carries no legend
     refresh(true);
 }
 

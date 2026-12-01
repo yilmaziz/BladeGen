@@ -372,3 +372,29 @@ Open items of the general operator (independent review of 407b811, not settled):
    M1 0.3 medium: 24.91 with it, 24.02 without): the Kutta condition reads speeds that do not converge next
    to a round edge on this layout.  Both solvers share this limitation of Aungier's grid.
 3. The synthetic Kutta cascade test bounds beta_out only to about 1.5 deg.
+
+## Not a port: the ENIGMAgrid H-grid family (`HGridMesh.hpp`, 2026-12-01, first build)
+
+Why (the user's request): on Aungier's grids the Kutta condition sits at the last blade station, which moves toward
+the TE with refinement (x/c 0.988 to 0.9999), so beta_out drifts with the grid (emery 24.08 to 20.44 deg). The
+H-grid family puts the Kutta column at a fixed, user-given chord position x_K on every refinement level.
+
+- `src/enigma`: ENIGMAgrid's H-grid and the modules it needs, ported from ENIGMAgrid `0864a8a` (`src/enigma/PORT.md`:
+  what was ported, adapted and left out), plus one addition behind an option, the fixed column (hgrid.hpp section 6).
+- `HGridMesh.hpp`: the planar cascade's H-grid as a `GeneralMesh` (segments, periodic pairs, LE tags at the LE split,
+  TE tags at the Kutta column), the levels (counts of cells times r^k, cells / r^k, x_K fixed), the exit rebuild
+  (only the columns downstream of the TE split move), a display `Grid` for the plots and reports.
+- `CaseSettings::grid_family = GridFamily::EnigmaHGrid` (default `Aungier`): `build_case` builds the H-grid, `run_case`
+  runs `solve_general` with `GeneralConfig::exit_mesh` = the exit rebuild, so the downstream periodic lines follow
+  beta_out during the Kutta loop. Refused: the averaged Kutta form, the Gostelow TE condition, the boundary layer, the
+  stream-surface (layer) mode and rotating rows, the touching edge-node layout.
+- The Kutta condition there is EQUAL WALL SPEEDS AT THE KUTTA COLUMN, not at the trailing edge. The walls beyond the
+  column are meshed and solved; nothing is imposed there. The column lies at the axial position of the chord point
+  x_K, so its two wall nodes have chordwise x/c that differ from x_K and from each other (reported).
+- Side lines: straight at beta1 and beta_out (ENIGMAgrid's), not Aungier's linear turn from the blade angle.
+- The Aungier family is unchanged: a hexfloat fingerprint of four Aungier runs and one general solve on Aungier's grid is
+  bit-identical against 01d69d4.
+- Mesh study: `run_mesh_study` with the H-grid family takes the levels "L0" .. "L<n-1>".
+- Observed (to be studied): the general Kutta loop needs many more passes on this grid than Aungier's (L0: about 1650
+  against about 150 at kutta_relaxation 0.5); its correction (Eq. 13-57 written for a general mesh) scales with the m
+  step at the TE tags, here the small Kutta-column cell.

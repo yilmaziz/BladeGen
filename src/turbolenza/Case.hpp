@@ -25,6 +25,7 @@
 #include "turbolenza/Flow.hpp"
 #include "turbolenza/Grid.hpp"
 #include "turbolenza/GridData.hpp"
+#include "turbolenza/HGridMesh.hpp"
 #include "turbolenza/TeHypothesis.hpp"
 
 #include <atomic>
@@ -50,6 +51,12 @@ enum class StreamSurfaceKind { Planar, Layer };             ///< "planar" (v1), 
 enum class RowMotion { Stationary, Rotating };              ///< "stationary", "rotating"
 [[nodiscard]] const char* stream_surface_name(StreamSurfaceKind k) noexcept;
 [[nodiscard]] const char* row_motion_name(RowMotion r) noexcept;
+/// Not in v1: the grid family.  Aungier (default): Aungier's (m, eta) grid (a standard level or the explicit
+/// n_passage x n_eta) and the Aungier solver (Solver.hpp), bit for bit.  EnigmaHGrid: ENIGMAgrid's H-grid with the
+/// Kutta column at a fixed chord position (HGridMesh.hpp), solved by the general solver (GeneralSolver.hpp); the
+/// grid_level / n_passage / n_eta / edge_nodes settings are not used by it.
+enum class GridFamily { Aungier, EnigmaHGrid };             ///< "aungier", "enigma_hgrid"
+[[nodiscard]] const char* grid_family_name(GridFamily f) noexcept;
 
 /// The most cores the solver may use (the user's safety limit).
 inline constexpr int kMaxThreads = 10;
@@ -127,6 +134,11 @@ struct CaseSettings
     double rpm = 0.0;                                ///< rotating: > 0 moves the blades toward -theta (Flow.hpp)
     double inlet_absolute_mach = 0.5;                ///< rotating: M1 in the absolute frame
     double inlet_absolute_flow_angle_deg = 0.0;      ///< rotating: alpha1, toward +theta (0: axial, no swirl)
+    // 10. grid family (not in v1; see GridFamily).  EnigmaHGrid: planar, inviscid, stationary, the wall-speed Kutta
+    // form and the Kutta TE condition only (build_case refuses the rest); the extensions above are its inlet and
+    // outlet lines (in x, chords from the LE / TE point)
+    GridFamily grid_family = GridFamily::Aungier;
+    HGridSettings hgrid;                             ///< EnigmaHGrid only
 };
 
 /// v1 CaseError: the settings do not make a case.
@@ -310,6 +322,9 @@ struct Case
     // not in v1
     std::optional<StreamSurfaceBlade> stream;   ///< StreamSurfaceKind::Layer: the blade on its stream surface
     std::optional<VelocityTriangle> triangle;   ///< RowMotion::Rotating: the inlet triangle at the far-inlet radius
+    /// GridFamily::EnigmaHGrid: the H-grid passage at the first discharge angle.  `grid` is then its DISPLAY form
+    /// (hgrid_display_grid: the H-grid's nodes in Grid form for the plots and reports, not an Aungier grid).
+    std::optional<HGridPassage> hgrid;
 };
 
 /// Not in v1: the far exit of a rotating row in the absolute frame (mass averages over eta at the
@@ -346,6 +361,21 @@ struct RunSummary
 };
 
 struct RunResult;
+
+/// Not in v1: the H-grid part of a GridFamily::EnigmaHGrid run (the general solver on ENIGMAgrid's H-grid).
+struct HGridRunData
+{
+    std::string mesh;                   ///< the reported mesh's description
+    HGridLevel level;
+    int ni = 0, nj = 0, i_le = 0, i_te = 0, i_kutta = 0;
+    double kutta_x_c = 0.0;             ///< the setting x_K
+    double kutta_m = 0.0;               ///< m'_K [chords]
+    double kutta_x_c_lower = 0.0, kutta_x_c_upper = 0.0;  ///< chordwise x/c of the column's wall nodes
+    double W_lower = 0.0, W_upper = 0.0;  ///< |W| at the column's lower (jmin) and upper (jmax) wall nodes [m/s]
+    int mesh_rebuilds = 0;              ///< exit rebuilds (rebuild_hgrid_exit) during the solve
+    double min_scaled_jacobian = 0.0;   ///< of the block at the first angle (quality.metrics)
+    double max_edge_ratio = 0.0;
+};
 
 /// Not in v1: the Gostelow closure of a run (TeCondition::GostelowFairing).  The raw flow at the accepted angle is
 /// RunResult::solution (a plain fixed-exit solution); everything faired lives here only.
@@ -393,6 +423,7 @@ struct RunResult
     std::optional<double> chord_reynolds;  ///< rho1 W1 c / mu(T1) of the inlet state (Sutherland), if any
     std::optional<ViscousData> viscous;    ///< a viscous run: its layers and the coupling history
     std::optional<GostelowData> gostelow;  ///< not in v1: a TeCondition::GostelowFairing run
+    std::optional<HGridRunData> hgrid;     ///< not in v1: a GridFamily::EnigmaHGrid run (the general solver)
 };
 
 /// v1 build_case: cascade, grid (admissibility checked before any solve), inlet state and the
@@ -406,6 +437,10 @@ struct RunResult
 [[nodiscard]] Case build_case(const CaseSettings& settings, const StreamSurfaceBlade& blade);
 
 /// v1 run_case: the timed solve; failures are returned in RunResult::error, never swallowed.
+/// Not in v1: with GridFamily::EnigmaHGrid the solve is the general solver's (GeneralSolver.hpp) on the case's H-grid,
+/// the downstream periodic lines and the outlet rebuilt at every new discharge angle (rebuild_hgrid_exit through
+/// GeneralConfig::exit_mesh); the result carries the same records, surfaces and summary (RunResult::hgrid in
+/// addition).  The Aungier family is unchanged, bit for bit.
 /// `cancel` (may be null) is polled between passes: a cancelled solve ends like an unconverged one
 /// ("Cancelled: ..."), with the last completed pass reported.
 [[nodiscard]] RunResult run_case(const Case& c, RunObserver* observer = nullptr, const std::atomic<bool>* cancel = nullptr);

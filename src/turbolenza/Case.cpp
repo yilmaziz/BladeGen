@@ -4,6 +4,7 @@
 #include "turbolenza/Case.hpp"
 
 #include "turbolenza/Detail.hpp"
+#include "turbolenza/GeneralSolver.hpp"
 #include "turbolenza/Postprocess.hpp"
 #include "turbolenza/Solver.hpp"
 #include "turbolenza/Viscous.hpp"
@@ -47,6 +48,7 @@ const char* bl_coupling_name(BlCoupling c) noexcept { return c == BlCoupling::On
 const char* wake_model_name(WakeModel w) noexcept { return w == WakeModel::Constant ? "constant" : "marched"; }
 const char* stream_surface_name(StreamSurfaceKind k) noexcept { return k == StreamSurfaceKind::Planar ? "planar" : "layer"; }
 const char* row_motion_name(RowMotion r) noexcept { return r == RowMotion::Stationary ? "stationary" : "rotating"; }
+const char* grid_family_name(GridFamily f) noexcept { return f == GridFamily::Aungier ? "aungier" : "enigma_hgrid"; }
 
 double chord_reynolds_number(double mach, double P0, double T0, double chord, double gamma, double R, const SutherlandLaw& law)
 {
@@ -470,6 +472,26 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
             throw CaseError(std::format("the absolute inlet angle {} deg must lie in (-90, 90)",
                                         py_repr(s.inlet_absolute_flow_angle_deg)));
     }
+    // not in v1: what the general solver on ENIGMAgrid's H-grid does not support (GridFamily::EnigmaHGrid)
+    const bool hgrid = s.grid_family == GridFamily::EnigmaHGrid;
+    if (hgrid) {
+        if (stream || rotating)
+            throw CaseError("the ENIGMAgrid H-grid is implemented for the planar cascade only (stream surface 'planar', "
+                            "stationary row)");
+        if (s.viscous)
+            throw CaseError("the ENIGMAgrid H-grid runs the general solver, which has no boundary-layer coupling: the "
+                            "viscous (boundary-layer) run is available on the Aungier grids only");
+        if (s.te_condition != TeCondition::Kutta)
+            throw CaseError("the ENIGMAgrid H-grid runs the general solver, which has the Kutta TE condition only: the "
+                            "Gostelow fairing is available on the Aungier grids only");
+        if (s.solver_mode == SolverMode::CoupledKutta && s.kutta_form != KuttaForm::WallSpeeds)
+            throw CaseError("the ENIGMAgrid H-grid runs the general solver, which has the wall-speed Kutta form only "
+                            "(Aungier 2003 Eq. 5-34): the averaged form (Aungier 2000 Eq. 13-58) is available on the "
+                            "Aungier grids only");
+        if (s.edge_nodes == EdgeNodes::Touching)
+            throw CaseError("edge nodes 'touching' is a layout of Aungier's grid: the H-grid's walls run from the LE split "
+                            "to the TE split");
+    }
     const double chord = stream ? stream->chord : s.chord;
     if (!(std::isfinite(chord) && chord > 0.0))
         throw CaseError(std::format("chord {}: a positive length in metres", py_repr(chord)));
@@ -605,8 +627,19 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
             throw CaseError(std::format("the grid cannot be used ({}): {}", which, error.what()));
         }
     };
-    build_grid_now();
-    if (rotating && c.grid.m.front() != m_in_nominal) {
+    if (hgrid) {  // not in v1: ENIGMAgrid's H-grid at the first discharge angle, and its display form
+        c.inlet_angle = radians(c.settings.inlet_flow_angle_deg);
+        try {
+            c.hgrid = build_hgrid_passage(c.cascade, s.hgrid, c.inlet_angle, c.exit_angle_start, chord,
+                                          s.upstream_extension_chords, s.downstream_extension_chords);
+        } catch (const std::invalid_argument& error) {
+            throw CaseError(std::string("the ENIGMAgrid H-grid cannot be used: ") + error.what());
+        }
+        c.grid = hgrid_display_grid(*c.hgrid, c.cascade);
+    } else {
+        build_grid_now();
+    }
+    if (!hgrid && rotating && c.grid.m.front() != m_in_nominal) {
         // the grid's own far inlet (a standard level's whole cells): the triangle there, the grid again at its
         // beta1 (only the side lines' angles change, not the stations)
         const double m_in = c.grid.m.front();
@@ -808,10 +841,270 @@ RunResult run_on_grid(const Case& c, const std::shared_ptr<const Grid>& grid0, S
 
 RunResult run_gostelow(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel);
 
+// --- the general solver on ENIGMAgrid's H-grid (not in v1; Case.hpp GridFamily::EnigmaHGrid) ------------------
+
+PassRecord record_of(const GeneralPass& p)
+{
+    PassRecord r;
+    const double n = detail::nan();
+    r.index = p.index;
+    r.final = p.final;
+    r.density_change = p.density_change;
+    r.velocity_change = p.velocity_change;
+    r.psi_change = p.psi_change;
+    r.target_mismatch = n;  // not formed by the general solve
+    r.density_min = r.density_max = r.speed_min = r.speed_max = n;
+    r.mach_max = p.mach_max;
+    r.linear_residual = p.linear_residual;
+    // the general solve checks the mass flow through the inlet and the outlet (GeneralSolver.hpp), not per station
+    r.mass_flow_error_max = std::max(p.inlet_mass_flow_error, p.outlet_mass_flow_error);
+    r.mass_flow_error_blade_median = n;
+    r.exit_angle = p.exit_angle;
+    r.kutta_residual = p.kutta_residual;
+    r.kutta_normalized = p.kutta_normalized;
+    r.exit_angle_next = p.exit_angle_next;
+    r.tan_correction = p.tan_correction;
+    return r;
+}
+
+RunResult run_hgrid(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+{
+    const CaseSettings& s = c.settings;
+    const SolverMode mode = s.solver_mode;
+    RunResult r;
+    r.case_name = s.case_name;
+    r.mode = mode_name(mode);
+    r.stop_at_sonic = s.stop_at_sonic;
+    Recorder recorder(observer);
+    std::shared_ptr<const GeneralSolution> solution;
+    std::optional<InletState> inlet;
+    int rebuilds = 0;
+    r.started = iso_now();
+    const auto wall0 = std::chrono::steady_clock::now();
+    const double cpu0 = process_cpu_seconds();
+    try {
+        if (!c.hgrid) throw CaseError("the case has no H-grid (grid family 'enigma_hgrid' needs build_case)");
+        const HGridPassage& base = *c.hgrid;
+        const PerfectGas gas(s.gamma, s.gas_constant);
+        GeneralConfig g;
+        g.flow = flow_conditions(s, degrees(c.exit_angle_start));
+        g.gas = gas;
+        g.iteration = iteration_settings(s);
+        g.kutta = mode == SolverMode::CoupledKutta;
+        g.mass_flow_per_depth = c.mass_flow_per_depth;  // build_case's (from the inlet Mach number or the override)
+        g.linear_solver = s.linear_solver;
+        g.threads = s.threads;
+        g.cancel = cancel;
+        g.on_pass = [&](const GeneralPass& p) { recorder.update(record_of(p)); };
+        if (g.kutta)  // the downstream periodic lines and the outlet follow beta_out (rebuild_hgrid_exit)
+            g.exit_mesh = [&](double beta) {
+                ++rebuilds;
+                return std::make_shared<const GeneralOperator>(rebuild_hgrid_exit(base, beta).mesh);
+            };
+        if (s.inlet_mach) inlet = inlet_state(g.flow, gas, s.chord * base.pitch);
+        SolveInfo info;
+        info.mode = g.kutta ? "coupled" : "fixed angle";
+        info.density_tolerance = s.density_tolerance;
+        info.velocity_tolerance = s.velocity_tolerance.value_or(s.density_tolerance);
+        if (g.kutta) info.kutta_tolerance = s.kutta_tolerance;
+        info.max_passes = pass_limit(s);
+        info.exit_angle_start = c.exit_angle_start;
+        info.inlet_angle = c.inlet_angle;
+        info.mass_flow_per_depth = c.mass_flow_per_depth;
+        info.mass_flow_source = c.mass_flow_source;
+        info.n_m = base.ni;
+        info.n_eta = base.nj;
+        info.threads = s.threads;
+        info.linear_solver = linear_solver_name(s.linear_solver);
+        recorder.start(info);
+        solution = std::make_shared<const GeneralSolution>(solve_general(std::make_shared<const GeneralOperator>(base.mesh), g));
+    } catch (const GeneralCancelledError& error) {
+        solution = error.solution;
+        r.error = std::string("Cancelled: ") + error.what();
+    } catch (const GeneralSolverError& error) {
+        solution = error.solution;
+        r.error = std::string("GeneralSolverError: ") + error.what();
+    } catch (const std::exception& error) {
+        r.error = error_type_name(error) + ": " + error.what();
+    }
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+    const double cpu = process_cpu_seconds() - cpu0;
+    if (s.measure_runtime) {
+        r.runtime.wall_time_s = wall;
+        r.runtime.process_cpu_time_s = cpu;
+        r.runtime.effective_cpu_cores = wall > 0.0 ? cpu / wall : detail::nan();
+    }
+    r.runtime.logical_cpus_available = static_cast<int>(std::thread::hardware_concurrency());
+    r.runtime.threads = s.threads;
+    r.runtime.linear_solver = linear_solver_name(s.linear_solver);
+    r.records = std::move(recorder.records);
+    r.converged = r.error.empty() && solution && solution->converged;
+    r.status = r.converged ? "converged" : "failed: " + r.error.substr(0, r.error.find(':'));
+    recorder.finish(r.converged, r.error);
+    if (solution && solution->op && c.hgrid) {
+        const GeneralSolution& sol = *solution;
+        const HGridPassage& base = *c.hgrid;
+        HGridPassage at = base;  // the reported evaluation's mesh (its exit angle)
+        at.mesh = sol.op->mesh();
+        at.exit_angle = sol.exit_angle;
+        at.options.outlet_angle = sol.exit_angle;
+        const int ni = at.ni, nj = at.nj;
+        auto field = [&](const std::vector<double>& v) {
+            Field f(ni, nj);
+            for (int i = 0; i < ni; ++i)
+                for (int j = 0; j < nj; ++j) f(i, j) = v[static_cast<std::size_t>(i + ni * j)];
+            return f;
+        };
+        r.iterations = sol.iterations;
+        SolutionData d;
+        d.grid = hgrid_display_grid(at, c.cascade);
+        d.c_ref = s.chord;
+        d.psi = field(sol.psi);
+        d.density = field(sol.density);
+        d.pressure = field(sol.pressure);
+        d.temperature = field(sol.temperature);
+        d.mach = field(sol.mach);
+        d.W = field(sol.W);
+        d.W_m = field(sol.W_m);
+        d.W_theta = field(sol.W_theta);
+        if (inlet) d.inlet = inlet_data(*inlet);
+        d.exit_angle = sol.exit_angle;
+        d.kutta_residual = sol.kutta ? sol.kutta->residual : detail::nan();
+        d.normalized_kutta_residual = sol.kutta ? sol.kutta->normalized : detail::nan();
+        d.mass_flow_per_depth = sol.mass_flow_per_depth;
+        d.limitation = mode == SolverMode::CoupledKutta
+                           ? "DENSITY + KUTTA COUPLED SOLUTION OF THE GENERAL SOLVER ON ENIGMAgrid'S H-GRID (Aungier 2003 "
+                             "Eq. 5-34 as EQUAL WALL SPEEDS AT THE KUTTA COLUMN x_K, NOT AT THE TRAILING EDGE; exit angle "
+                             "by Aungier 2000 Eqs. 13-57 and 13-59); NOT YET VALIDATED"
+                           : "DENSITY-COUPLED / FIXED-DISCHARGE-ANGLE SOLUTION OF THE GENERAL SOLVER ON ENIGMAgrid'S H-GRID";
+        const Field& X = d.grid.node_m;
+        const Field& Y = d.grid.node_y;
+        const double pitch = at.pitch;
+        const int J = nj - 1, ik = at.i_kutta;
+        const int ss_j = at.lower == Surface::Suction ? 0 : J;
+        if (sol.kutta) {
+            KuttaTeData t;
+            t.form = kutta_form_name(KuttaForm::WallSpeeds);
+            t.station_i = ik;
+            t.ss_j = ss_j;
+            t.W_ss = sol.kutta->W_ss;
+            t.W_ps = sol.kutta->W_ps;
+            t.Wt_ss = t.Wt_ps = detail::nan();  // Eq. 13-58 is not formed on the general mesh
+            t.residual = sol.kutta->residual;
+            t.normalized = sol.kutta->normalized;
+            // the wall angles at the column: the central nodal difference along each wall (a report only)
+            auto wall_angle = [&](int j) {
+                return degrees(std::atan2(Y(ik + 1, j) - Y(ik - 1, j), X(ik + 1, j) - X(ik - 1, j)));
+            };
+            t.beta0_deg = wall_angle(0);
+            t.beta1_deg = wall_angle(J);
+            d.kutta_te = t;
+        }
+        try {
+            // the blade surfaces: every wall node from the LE split to the TE split (the walls beyond the Kutta
+            // column included), x/c the chordwise coordinate, the upper wall moved back by one pitch
+            std::vector<Point> lo, up;
+            std::vector<double> m_lo, m_up, M_lo, M_up, p_lo, p_up;
+            for (int i = at.i_le; i <= at.i_te; ++i) {
+                lo.push_back({X(i, 0), Y(i, 0)});
+                up.push_back({X(i, J), Y(i, J) - pitch});
+                m_lo.push_back((X(i, 0) - at.leading_edge.m) / c.cascade.active.chord);
+                m_up.push_back((X(i, J) - at.leading_edge.m) / c.cascade.active.chord);
+                M_lo.push_back(d.mach(i, 0));
+                M_up.push_back(d.mach(i, J));
+                p_lo.push_back(d.pressure(i, 0));
+                p_up.push_back(d.pressure(i, J));
+            }
+            const std::vector<double> x_lo = chordwise_coordinate(lo, at.leading_edge, at.trailing_edge);
+            const std::vector<double> x_up = chordwise_coordinate(up, at.leading_edge, at.trailing_edge);
+            const SurfaceData S_lo = surface_data(x_lo, m_lo, M_lo, p_lo, inlet);
+            const SurfaceData S_up = surface_data(x_up, m_up, M_up, p_up, inlet);
+            d.suction = at.lower == Surface::Suction ? S_lo : S_up;
+            d.pressure_side = at.lower == Surface::Suction ? S_up : S_lo;
+            RunSummary sum;
+            sum.limitation = d.limitation;
+            sum.inlet_mach = s.inlet_mach;
+            sum.inlet_angle_deg = degrees(c.inlet_angle);
+            sum.discharge_angle_deg = degrees(sol.exit_angle);
+            {  // the far-exit velocity angle, atan2(int W_theta deta, int W_m deta) along the outlet (Postprocess.hpp)
+                std::vector<double> wm(static_cast<std::size_t>(nj)), wt(static_cast<std::size_t>(nj));
+                for (int j = 0; j < nj; ++j) {
+                    wm[static_cast<std::size_t>(j)] = d.W_m(ni - 1, j);
+                    wt[static_cast<std::size_t>(j)] = d.W_theta(ni - 1, j);
+                }
+                sum.exit_velocity_angle_deg =
+                    degrees(std::atan2(detail::trapezoid(wt.data(), d.grid.eta), detail::trapezoid(wm.data(), d.grid.eta)));
+            }
+            sum.exit_angle_mismatch_deg = sum.exit_velocity_angle_deg - sum.discharge_angle_deg;
+            sum.turning_deg = sum.inlet_angle_deg - sum.discharge_angle_deg;
+            std::vector<double> surface = d.suction.mach;
+            surface.insert(surface.end(), d.pressure_side.mach.begin(), d.pressure_side.mach.end());
+            sum.surface_mach_max = *std::max_element(surface.begin(), surface.end());
+            sum.surface_mach_min = *std::min_element(surface.begin(), surface.end());
+            auto peak = [](const SurfaceData& q, double& mach, double& x) {
+                const auto k = static_cast<std::size_t>(std::max_element(q.mach.begin(), q.mach.end()) - q.mach.begin());
+                mach = q.mach[k];
+                x = q.x_c[k];
+            };
+            peak(d.suction, sum.ss_peak_mach, sum.ss_peak_x_c);
+            peak(d.pressure_side, sum.ps_peak_mach, sum.ps_peak_x_c);
+            // "TE" Mach numbers at the Kutta column, the nodes the Kutta condition compares
+            sum.te_ss_mach = d.mach(ik, ss_j);
+            sum.te_ps_mach = d.mach(ik, ss_j == 0 ? J : 0);
+            sum.kutta_residual = d.kutta_residual;
+            sum.normalized_kutta_residual = d.normalized_kutta_residual;
+            const auto at_max = static_cast<std::size_t>(std::max_element(d.mach.v.begin(), d.mach.v.end()) - d.mach.v.begin());
+            sum.mach_max = d.mach.v[at_max];
+            sum.mach_max_i = static_cast<int>(at_max) / nj;
+            sum.mach_max_j = static_cast<int>(at_max) % nj;
+            auto lo_of = [](const Field& f) { return *std::min_element(f.v.begin(), f.v.end()); };
+            auto hi_of = [](const Field& f) { return *std::max_element(f.v.begin(), f.v.end()); };
+            sum.density_min = lo_of(d.density);
+            sum.density_max = hi_of(d.density);
+            sum.pressure_min = lo_of(d.pressure);
+            sum.pressure_max = hi_of(d.pressure);
+            sum.temperature_min = lo_of(d.temperature);
+            sum.temperature_max = hi_of(d.temperature);
+            sum.mass_flow_per_depth = sol.mass_flow_per_depth;
+            sum.mass_flow_source = c.mass_flow_source;
+            r.summary = sum;
+        } catch (const std::exception& error) {
+            r.postprocess_error = error_type_name(error) + ": " + error.what();
+        }
+        HGridRunData h;
+        h.mesh = at.mesh.description;
+        h.level = at.level;
+        h.ni = ni;
+        h.nj = nj;
+        h.i_le = at.i_le;
+        h.i_te = at.i_te;
+        h.i_kutta = ik;
+        h.kutta_x_c = s.hgrid.kutta_x_c;
+        h.kutta_m = at.kutta_m;
+        h.kutta_x_c_lower = at.kutta_x_c_lower;
+        h.kutta_x_c_upper = at.kutta_x_c_upper;
+        h.W_lower = d.W(ik, 0);
+        h.W_upper = d.W(ik, J);
+        h.mesh_rebuilds = rebuilds;
+        h.min_scaled_jacobian = base.min_scaled_jacobian;
+        h.max_edge_ratio = base.max_edge_ratio;
+        r.hgrid = h;
+        r.solution = std::move(d);
+    }
+    if (c.inlet) {
+        try {
+            r.chord_reynolds = c.inlet->density * c.inlet->speed * s.chord / sutherland_viscosity(c.inlet->temperature, s.sutherland);
+        } catch (const BoundaryLayerError&) {
+        }
+    }
+    return r;
+}
+
 }  // namespace
 
 RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
 {
+    if (c.settings.grid_family == GridFamily::EnigmaHGrid) return run_hgrid(c, observer, cancel);
     if (c.settings.te_condition == TeCondition::GostelowFairing) return run_gostelow(c, observer, cancel);
     return run_on_grid(c, std::make_shared<const Grid>(c.grid), c.settings.solver_mode, degrees(c.exit_angle_start),
                        observer, cancel);
@@ -1133,6 +1426,37 @@ std::string format_grid_summary(const Case& c)
     const Grid& g = c.grid;
     const CaseSettings& s = c.settings;
     std::vector<std::pair<std::string, std::string>> rows;
+    if (c.hgrid) {  // not in v1: ENIGMAgrid's H-grid (HGridMesh.hpp)
+        const HGridPassage& h = *c.hgrid;
+        const HGridLevel& L = h.level;
+        rows.emplace_back("family", "ENIGMAgrid H-grid (src/enigma, ENIGMAgrid 0864a8a), general solver");
+        rows.emplace_back("level", std::format("{} (ratio {:.6g}): upstream {}, blade {} (aft of the Kutta column {}), "
+                                               "downstream {}, across {} nodes",
+                                               L.level, s.hgrid.refinement_ratio, L.upstream_nodes, L.blade_nodes,
+                                               L.aft_nodes, L.downstream_nodes, L.across_nodes));
+        rows.emplace_back("cells [chords]", std::format("LE {:.6g}, Kutta {:.6g}, TE {:.6g}; wall {:.6g} pitch", L.le_cell,
+                                                        L.kutta_cell, L.te_cell, L.wall_cell));
+        rows.emplace_back("n_i x n_j", std::format("{} x {} = {} nodes", h.ni, h.nj, h.ni * h.nj));
+        rows.emplace_back("LE / Kutta / TE i", std::format("{} / {} / {}", h.i_le, h.i_kutta, h.i_te));
+        rows.emplace_back("Kutta column", std::format("x_K = {:.6g}: m' = {:.9f} chords; wall nodes at x/c {:.6f} (jmin, "
+                                                      "{}) and {:.6f} (jmax, {})",
+                                                      s.hgrid.kutta_x_c, h.kutta_m, h.kutta_x_c_lower,
+                                                      mesh_surface_name(h.lower), h.kutta_x_c_upper,
+                                                      mesh_surface_name(h.upper)));
+        rows.emplace_back("Kutta condition", "equal wall speeds at the Kutta column (Aungier 2003 Eq. 5-34 there), not at "
+                                             "the trailing edge");
+        rows.emplace_back("splits", std::format("LE ({:.6f}, {:.6f}), TE ({:.6f}, {:.6f}) chords", h.le_split.m,
+                                                h.le_split.y, h.te_split.m, h.te_split.y));
+        rows.emplace_back("inlet / outlet x", std::format("{:.6f} / {:.6f} chords", h.inlet_m, h.outlet_m));
+        rows.emplace_back("periodic lines", std::format("straight at beta1 {:.4f} deg and beta_out {:.4f} deg (the "
+                                                        "downstream ones rebuilt at every new beta_out)",
+                                                        degrees(h.inlet_angle), degrees(h.exit_angle)));
+        rows.emplace_back("quality", std::format("least scaled Jacobian {:.4g}, largest edge ratio {:.4g}",
+                                                 h.min_scaled_jacobian, h.max_edge_ratio));
+        std::string out = rule("GRID");
+        for (const auto& [label, value] : rows) out += std::format("\n  {:20s}: {}", label, value);
+        return out + "\n" + rule();
+    }
     if (c.standard_info) {
         const StandardGridInfo& info = *c.standard_info;
         rows.emplace_back("level", std::format("{} (target dm/c {:.5f}, actual {:.5f}; {} cells between the LE and TE "
@@ -1331,6 +1655,17 @@ std::string format_run_report(const RunResult& r)
                                           : std::format("R_G {:+.4e}, x_int {:.4f}, R_K {:+.3e} m/s, {} passes{}", e.fairing->residual,
                                                         e.fairing->x_int, e.kutta_residual, e.passes, e.cached ? " (cached)" : ""));
         block("Gostelow family (in the order solved)", fam);
+    }
+    if (r.hgrid) {  // not in v1
+        const HGridRunData& h = *r.hgrid;
+        block("Grid: ENIGMAgrid H-grid, general solver",
+              {{"mesh", h.mesh},
+               {"Kutta column", std::format("i = {}, x_K = {:.6g} (m' = {:.9f}); x/c of its nodes {:.6f} / {:.6f}", h.i_kutta,
+                                            h.kutta_x_c, h.kutta_m, h.kutta_x_c_lower, h.kutta_x_c_upper)},
+               {"Kutta condition", "equal wall speeds at the Kutta column, not at the trailing edge"},
+               {"W at the column", std::format("{:.6f} (jmin) / {:.6f} (jmax) m/s", h.W_lower, h.W_upper)},
+               {"exit rebuilds", std::to_string(h.mesh_rebuilds)},
+               {"least scaled Jacobian", std::format("{:.4g}", h.min_scaled_jacobian)}});
     }
     const RuntimeStats& rt = r.runtime;
     block("Runtime", {{"solver wall time", std::format("{:.3f} s", rt.wall_time_s)},
@@ -1916,6 +2251,38 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
                             {"lo_deg", num(degrees(h.lo))}, {"hi_deg", num(degrees(h.hi))}});
         gj["outer_history"] = hist;
         data["gostelow"] = gj;
+    }
+    if (c.hgrid) {  // not in v1: the H-grid family (keys only for it; the Aungier summary is unchanged)
+        const HGridPassage& h = *c.hgrid;
+        const HGridSettings& hs = s.hgrid;
+        data["inputs"]["grid_family"] = grid_family_name(s.grid_family);
+        data["inputs"]["hgrid"] = {{"upstream_nodes", hs.upstream_nodes}, {"blade_nodes", hs.blade_nodes},
+                                   {"downstream_nodes", hs.downstream_nodes}, {"across_nodes", hs.across_nodes},
+                                   {"aft_nodes", hs.aft_nodes}, {"le_cell", num(hs.le_cell)},
+                                   {"te_cell", num(hs.te_cell)}, {"wall_cell", num(hs.wall_cell)},
+                                   {"kutta_x_c", num(hs.kutta_x_c)}, {"kutta_cell", num(hs.kutta_cell)},
+                                   {"level", hs.level}, {"refinement_ratio", num(hs.refinement_ratio)},
+                                   {"samples", hs.samples}};
+        json hj = {{"family", "enigma_hgrid"},
+                   {"ni", h.ni},
+                   {"nj", h.nj},
+                   {"i_le", h.i_le},
+                   {"i_te", h.i_te},
+                   {"i_kutta", h.i_kutta},
+                   {"kutta_m_chords", num(h.kutta_m)},
+                   {"kutta_x_c_lower", num(h.kutta_x_c_lower)},
+                   {"kutta_x_c_upper", num(h.kutta_x_c_upper)},
+                   {"level_counts", {h.level.upstream_nodes, h.level.blade_nodes, h.level.downstream_nodes,
+                                     h.level.across_nodes, h.level.aft_nodes}},
+                   {"level_cells", {num(h.level.le_cell), num(h.level.kutta_cell), num(h.level.te_cell),
+                                    num(h.level.wall_cell)}},
+                   {"min_scaled_jacobian", num(h.min_scaled_jacobian)}};
+        if (r.hgrid) {
+            hj["W_lower_m_s"] = num(r.hgrid->W_lower);
+            hj["W_upper_m_s"] = num(r.hgrid->W_upper);
+            hj["exit_rebuilds"] = r.hgrid->mesh_rebuilds;
+        }
+        data["hgrid"] = hj;
     }
     json listed = json::array();
     for (const std::string& f : files) listed.push_back(f);

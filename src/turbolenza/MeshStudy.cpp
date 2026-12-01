@@ -49,6 +49,21 @@ std::string quoted(const std::string& s)
 
 }  // namespace
 
+std::vector<std::string> hgrid_study_levels(int n)
+{
+    std::vector<std::string> out;
+    for (int k = 0; k < n; ++k) out.push_back(std::format("L{}", k));
+    return out;
+}
+
+int hgrid_study_level(const std::string& name)
+{
+    const bool digits = name.size() >= 2 && name.size() <= 4 && name[0] == 'L' &&
+                        name.find_first_not_of("0123456789", 1) == std::string::npos;
+    if (!digits) throw std::invalid_argument(std::format("'{}' is not an H-grid level name (L0, L1, ...)", name));
+    return std::stoi(name.substr(1));
+}
+
 MeshStudyResult run_mesh_study(const CaseSettings& base, const BladeSection& section, const std::vector<std::string>& levels,
                                const MeshStudyCallbacks& callbacks, const std::atomic<bool>* cancel,
                                const StreamSurfaceBlade* stream)
@@ -63,10 +78,14 @@ MeshStudyResult run_mesh_study(const CaseSettings& base, const BladeSection& sec
         MeshStudyEntry e;
         e.level = levels[k];
         CaseSettings st = base;
-        st.grid_level = levels[k];
-        st.n_passage.reset();
-        st.n_eta.reset();
+        const bool hgrid = base.grid_family == GridFamily::EnigmaHGrid;
+        if (!hgrid) {
+            st.grid_level = levels[k];
+            st.n_passage.reset();
+            st.n_eta.reset();
+        }
         try {
+            if (hgrid) st.hgrid.level = hgrid_study_level(levels[k]);  // not in v1: the H-grid level
             Case c = stream ? build_case(st, *stream) : build_case(st, section);
             e.n_m = c.grid.n_m();
             e.n_eta = c.grid.n_eta();
@@ -75,6 +94,7 @@ MeshStudyResult run_mesh_study(const CaseSettings& base, const BladeSection& sec
                 e.dm_over_chord = c.standard_info->dm_over_chord;
                 e.total_nodes = c.standard_info->total_nodes;
             }
+            if (c.hgrid) e.dm_over_chord = c.hgrid->level.kutta_cell;
             if (callbacks.level_started) callbacks.level_started(e.level, static_cast<int>(k), e.n_m, e.n_eta);
             PassForwarder obs(callbacks, e.level);
             RunResult r = run_case(c, &obs, cancel);

@@ -3,6 +3,13 @@
 ///        grid levels (kGridLevels), one after the other, and its files.  No numerics here: each
 ///        level is build_case + run_case of a copy of the base settings with only the grid level
 ///        changed.
+///
+/// Not in v1: the grid family of the base settings decides what a level is.  GridFamily::Aungier (default,
+/// unchanged): a standard level name of kGridLevels (grid_level = level, n_passage and n_eta cleared).
+/// GridFamily::EnigmaHGrid: "L<k>", the H-grid refinement level k (CaseSettings::hgrid.level = k; every count of
+/// cells times r^k and every cell size divided by r^k, the Kutta column x_K fixed; HGridMesh.hpp); the entry's
+/// dm_over_chord is then the m' step at the Kutta column, kutta_cell / r^k (chords), the measure that shrinks with
+/// the level.
 #pragma once
 
 #include "turbolenza/Case.hpp"
@@ -21,7 +28,8 @@ struct MeshStudyEntry
 {
     std::string level;
     int n_m = 0, n_eta = 0, total_nodes = 0;     ///< 0: the case was not built
-    double dm_over_chord = std::numeric_limits<double>::quiet_NaN();  ///< the standard grid's dm / chord; NaN: not built
+    double dm_over_chord = std::numeric_limits<double>::quiet_NaN();  ///< the standard grid's dm / chord (H-grid: the
+                                                                      ///< Kutta column's cell / chord); NaN: not built
     bool converged = false;
     int passes = 0;                              ///< RunResult::iterations
     double beta_out_deg = std::numeric_limits<double>::quiet_NaN();  ///< the reported solution's exit angle; NaN: no solution
@@ -48,6 +56,11 @@ struct MeshStudyCallbacks
     /// the level is done (converged, failed or cancelled)
     std::function<void(const MeshStudyEntry&)> level_finished;
 };
+
+/// The level names of an H-grid study: "L0" .. "L<n - 1>".
+[[nodiscard]] std::vector<std::string> hgrid_study_levels(int n);
+/// The k of an H-grid level name "L<k>" (std::invalid_argument for another name).
+[[nodiscard]] int hgrid_study_level(const std::string& name);
 
 /// For each level in order: a copy of `base` with grid_level = level (n_passage, n_eta cleared;
 /// every other setting unchanged), build_case + run_case.  A level that fails (CaseError at build,

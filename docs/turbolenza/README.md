@@ -54,6 +54,68 @@ Work through the tree on the left, top to bottom:
        give the transition and separation in x/c only.
 
    **Save results...** writes CSV/JSON files and the plots as PNG to a folder you choose.
+   The contour window's **show grid** (off by default) draws the solution's own grid over the contours
+   of all three passage copies: Aungier's grid at the solution's exit angle, or the ENIGMAgrid H-grid
+   rebuilt at its final β_out. It is not the Mesh page's preview. The check box stays set when you
+   change the field or start another run.
+
+## Saving and loading a run (not in v1)
+
+**Save results...** writes two more files beside the CSV, JSON and PNG files. The old files and
+their keys do not change.
+
+- **`case.json`** (`turbolenza.b2b run case, version 1`) holds the inputs:
+  - every CaseSettings field, as given to build_case;
+  - the solver's blade section: both B-splines (knots, control points, reference length, degree),
+    the sampled parameters, χ_LE / χ_TE, the radii and the centres;
+  - the Cascade page's **nominal** chord and solidity, with the section's factor;
+  - the BladeGen layer the window solved (method, NACA 65 and custom parameters, fit, stagger, LE
+    angle, solidity, chord scale), with the index and name of its design layer;
+  - in layer mode, the placed blade's scalars and the design's JSON.
+- **`solution.json`** (`turbolenza.b2b run solution, version 1`) holds the whole result:
+  - the pass records, the node fields and the surfaces;
+  - the summary, including the diffusion indicators and the stagnation points;
+  - the boundary layer, the Gostelow closure with its nested Kutta run, and the H-grid data;
+  - each solution grid's nodes, stations and scalars.
+
+Numbers are written in nlohmann's shortest round-trip form (at most 17 significant digits; read back
+bit for bit). NaN and ±∞ are written as `"nan"`, `"inf"` and `"-inf"`. The reader is strict. It
+refuses a file with another format string, a missing or unknown key, a wrong type, an unknown name,
+or a field whose values do not fit its shape. The message names the file and the key.
+
+**Load run...** (File menu, or the Post-processing page next to Save) reads such a folder:
+
+1. **Blade.** The saved layer is put on the Blade page, and its section is rebuilt and compared with
+   the saved section bit for bit. If they differ, the saved section is used and the load report says so.
+2. **Chord.** The nominal chord and solidity are put on the Cascade page. The factor is recomputed
+   from the layer, so the herrig_round_te 0.15 % correction is applied once.
+3. **Settings.** Every other setting is put on its page. The settings the pages now give are compared
+   with the saved ones, and the report lists every difference (Run would solve the pages' values).
+4. **Solution.** The case is rebuilt from the saved inputs and the saved solution is shown without a
+   solve: contours, loading, residuals, the report, the diffusion readout and markers, and the
+   boundary layer. The solution's grid is rebuilt from the case, as run_case built it, and must
+   equal the saved nodes bit for bit, or the solution is refused.
+5. **Run** solves the same case again. In the tests and the self-test, it reproduces the saved run
+   bit for bit, apart from the clock.
+
+Layer mode has a limit: the placed blade comes from the **open** design. If that design places the
+layer differently, the inputs are loaded but the solution is not.
+
+**Older folders** (run_summary.json, without case.json) give back:
+
+- the inputs run_summary.json holds;
+- the residual history from convergence_history.csv (exit angles converted back from degrees).
+
+The load report names everything they cannot give back, and the plots say "solution fields not
+saved by this version: press Run":
+
+- the blade (only its name was saved);
+- edge_nodes;
+- kutta_form, for runs saved before that key existed;
+- the solution.
+
+The summary's chord and solidity are the solver's (corrected) values. They go on the Cascade page
+only when the current blade's factor is exactly 1.
 
 ## Results and verification
 

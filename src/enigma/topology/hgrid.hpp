@@ -226,6 +226,59 @@
 // at least one interior node), a station_cell that is not finite and > 0, s_le + s_K not below station - S_x or
 // s_K + s_te not below T_x - station, the arc-length law.  Without a station (the default) the grid is
 // ENIGMAgrid's, bit for bit.
+//
+// ---- 7. Blade stations inside the passage (BladeGen port, not in ENIGMAgrid 0864a8a) ------------------------
+//
+// Sections 2 to 5 let both walls meet the periodic lines at the splits, one point shared by jmin's wall, jmax's
+// wall (one pitch down) and both periodic lines: the "touching" layout.  Aungier (Axial-Flow Compressors, 2003,
+// Sec. 5.3, Fig. 5-5) puts the first and the last blade station INSIDE the blade instead: each is a column of
+// constant m' that cuts the suction side and the pressure side at two distinct nodes, the nose ahead of the first
+// station and the tail behind the last one lie outside the mesh, and between the last periodic node and the first
+// blade node (and between the last blade node and the first periodic node) there is a transition cell.  With
+// HGridOptions::first_station set (an m'; HGridOptions::station is then the LAST blade station, the one whose two
+// nodes TURBOlenza's Kutta condition compares) the block is built that way:
+//   - the walls: sections 2 and 3 as before (the walls between the splits, refused unless they advance in m');
+//     on each wall blade_nodes nodes at the m' targets x_F + u_k (x_K - x_F) of ONE Vinokur law with exact end
+//     cells (math.spacing vinokur_exact_cells) s_F = first_cell c at x_F and s_K = station_cell c at x_K, the
+//     same targets on both walls (x_F and x_K themselves at k = 0 and blade_nodes - 1), each node the root of
+//     x(t) - target on its wall as in section 4.  station_nodes, le_cell and te_cell do not enter.
+//   - the station columns: each must cut the polyline of the section's suction points exactly once and that of its
+//     pressure points exactly once (the count of sign changes of x_k - x_F along the points), and the blade's
+//     thickness along θ there, h = θ(jmin node) - θ(jmax node before the move), must be > 0: two distinct nodes.
+//     The count is taken on the points, not on the interpolant: a crossing between two points that the cubic adds
+//     and the polyline does not (or the reverse) is not seen; HGridMesh checks the column against the C2 curves.
+//   - the periodic lines: straight, through the station's mid-thickness point M_F = (x_F, (θ_lo + θ_hi) / 2) at
+//     the inlet angle: the upstream line runs from the inlet point (inlet, M_F,y - (x_F - inlet) tan inlet_angle)
+//     to P_F = (x_F - s_F, M_F,y - s_F tan inlet_angle), upstream_nodes nodes graded toward P_F by a geometric
+//     progression whose cell at P_F is s_F / cos(inlet_angle) along the line, i.e. an m' step s_F; the transition
+//     cell from P_F to the station is s_F wide in m' as well.  Downstream likewise from P_K = (x_K + s_K, M_K,y +
+//     s_K tan outlet_angle) to (outlet, M_K,y + (outlet - x_K) tan outlet_angle), downstream_nodes nodes, the cell
+//     at P_K an m' step s_K.  Since the m' steps are fixed, the m' of every periodic node does not depend on the
+//     angle (to rounding): an exit rebuild at another outlet_angle moves the downstream nodes along θ only.
+//   - jmin: the upstream line (inlet to P_F), the jmin wall's nodes (x_F to x_K), the downstream line (P_K to the
+//     outlet); jmax: the same periodic nodes and the jmax wall's nodes, all moved by one pitch (core.boundary
+//     moved_nodes, as in section 1).  ni = upstream_nodes + blade_nodes + downstream_nodes; i_le = upstream_nodes
+//     (the first blade station), i_te = i_station = i_le + blade_nodes - 1 (the last one).
+//   - the fill: core.tfi loft_fill of jmin and jmax with v = vinokur_exact_cells(across_nodes, p, wall_cell p,
+//     wall_cell p), the law of section 4's inlet line: the loft of straight columns that section 3 derives for
+//     the Coons patch, stated directly, because the Coons patch weighs its edges by their chord-length
+//     parameters and jmin and jmax now jump across the transition cells (the loft does not use them).
+//   - why every cell is positive: every column is a segment of constant m' (periodic columns c = (0, p); a
+//     blade column c = (0, θ_jmax - θ_jmin) with the two walls' nodes at the same target m', to the root
+//     tolerance), the columns' m' increase strictly along i (the periodic lines advance in m' at |angle| < π/2, the
+//     transition cells are s_F and s_K wide, the targets increase), so each cell is a trapezoid with two sides along
+//     θ and, by section 3's corner formula ΔB × c = Δm' h, positive when every column height is positive: the
+//     pitch on the periodic columns, the open passage θ_jmax - θ_jmin > 0 on the blade columns.  What the jump of
+//     θ across a transition cell costs is skew, not sign; quality.metrics measures it.
+//   - boundaries: JMin and JMax Periodic on [0, i_le - 1] and [i_te + 1, ni - 1], Wall on [i_le, i_te]; the
+//     transition cells (i_le - 1, i_le) and (i_te, i_te + 1) of both faces belong to no segment; the periodic
+//     patches on the same two ranges; IMin Inflow, IMax Outflow; quality::inspect and the fold check of section 5.
+// Refused (std::invalid_argument, "hgrid:"): first_station without station, either not finite, first_station not
+// below station, first_cell (station_cell) not finite and > 0, the arc-length law, a station not strictly between
+// the splits, s_F + s_K not below x_K - x_F, a station column that does not cut each side's points exactly once,
+// a thickness h <= 0 at a station, an inlet not upstream of P_F or an outlet not downstream of P_K, a periodic cell
+// not below its line's uniform cell, the fold check.  Without first_station the grid is that of sections 1 to 6,
+// bit for bit.
 #pragma once
 
 #include <optional>
@@ -267,6 +320,9 @@ struct HGridOptions {
     std::optional<double> station;
     int station_nodes = 0;         // wall nodes from the station to the TE split, both included (>= 3)
     double station_cell = 0.0;     // the m' step on both sides of the station, a fraction of the chord
+    // section 7 (BladeGen port): the blade stations inside the passage, the walls from first_station to station
+    std::optional<double> first_station;  // m' of the first blade station; empty: sections 1 to 6
+    double first_cell = 0.0;              // the m' step on both sides of the first station, a fraction of the chord
 };
 
 /// The passage grid and what it was built from (header).
@@ -282,7 +338,9 @@ struct HGrid {
     double chord = 0.0;           // |TE - LE| of the section, the unit of le_cell and te_cell
     double inlet = 0.0;           // the inlet and outlet positions used
     double outlet = 0.0;
-    int i_station = -1;           // section 6: i of the fixed column (-1 without a station)
+    int i_station = -1;           // section 6: i of the fixed column (-1 without a station); section 7: i_te
+    // section 7: i_le and i_te are the first and the last blade station; le_split and te_split, wall_jmin and
+    // wall_jmax stay the splits and the walls between them (the walls the station nodes lie on)
 };
 
 /// The H-grid of the passage above the blade (header).  Throws as stated in the conventions.

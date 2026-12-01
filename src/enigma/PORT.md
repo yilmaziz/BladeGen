@@ -50,3 +50,8 @@ Listed in the files themselves, marked "BladeGen port":
 
 - `topology/hgrid.hpp`, `topology/hgrid.cpp`: section 6, a fixed column (`HGridOptions::station`,
   `station_nodes`, `station_cell`; `HGrid::i_station`).  Without a station the grid is ENIGMAgrid's, bit for bit.
+- `topology/hgrid.hpp`, `topology/hgrid.cpp`: section 7, the blade stations inside the passage (Aungier 2003
+  Sec. 5.3, Fig. 5-5; `HGridOptions::first_station`, `first_cell`, with `station` the last blade station): the
+  walls from x_F to x_K by one Vinokur law with exact end cells, the periodic lines through the stations'
+  mid-thickness points, transition cells, the loft (`core::loft_fill`).  Without `first_station` the grid is that of
+  sections 1 to 6, bit for bit.  Test `enigma.hgrid_inside`.

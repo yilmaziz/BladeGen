@@ -51,8 +51,9 @@ endif()
 
 # The ENIGMAgrid port (src/enigma/PORT.md): ENIGMAgrid's own module tests (tests/check.hpp, no framework), one
 # executable per module as in ENIGMAgrid, adapted only in the data path (tests/enigma/data).
-# hgrid_station: not ENIGMAgrid's, the test of the port's section 6 (the fixed column)
-set(ENIGMA_PORT_TESTS spacing poly function roots quadrature vec curve param transform block grid boundary tfi bladegen metrics hgrid hgrid_station)
+# hgrid_station, hgrid_inside: not ENIGMAgrid's, the tests of the port's sections 6 (the fixed column) and 7 (the
+# blade stations inside the passage)
+set(ENIGMA_PORT_TESTS spacing poly function roots quadrature vec curve param transform block grid boundary tfi bladegen metrics hgrid hgrid_station hgrid_inside)
 foreach(module ${ENIGMA_PORT_TESTS})
     add_executable(enigma_test_${module} enigma/test_${module}.cpp)
     target_link_libraries(enigma_test_${module} PRIVATE enigma::port bladegen::compiler_flags)

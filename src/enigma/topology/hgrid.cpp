@@ -273,10 +273,19 @@ void check_options(const HGridOptions& o) {
         require(std::isfinite(*o.station), "the station must be finite, got " + number(*o.station));
         require(o.wall_law == WallLaw::Meridional,
                 "a station needs the meridional wall law (the arc-length law has no common m' on both walls)");
-        require(o.station_nodes >= 3 && o.station_nodes <= o.blade_nodes - 2,
-                "station_nodes must lie in [3, blade_nodes - 2], got " + to_string(o.station_nodes));
+        if (!o.first_station)  // header §7: station_nodes does not enter
+            require(o.station_nodes >= 3 && o.station_nodes <= o.blade_nodes - 2,
+                    "station_nodes must lie in [3, blade_nodes - 2], got " + to_string(o.station_nodes));
         require(std::isfinite(o.station_cell) && o.station_cell > 0.0,
                 "station_cell must be finite and > 0, got " + number(o.station_cell));
+    }
+    if (o.first_station) {  // header §7 (BladeGen port)
+        require(o.station.has_value(), "a first station needs the last one (station)");
+        require(std::isfinite(*o.first_station), "the first station must be finite, got " + number(*o.first_station));
+        require(*o.first_station < *o.station, "the first station m' = " + number(*o.first_station) +
+                                                   " must lie upstream of the last one, m' = " + number(*o.station));
+        require(std::isfinite(o.first_cell) && o.first_cell > 0.0,
+                "first_cell must be finite and > 0, got " + number(o.first_cell));
     }
     require(2.0 * o.wall_cell < 1.0,
             "2 wall_cell must be below 1 (the inlet line), got wall_cell = " + number(o.wall_cell));
@@ -293,6 +302,122 @@ std::vector<Vec2> straight_nodes(const Vec2& a, const Vec2& b, int n, double cel
 
 std::string cell_name(const core::Index3& c) {
     return "(" + to_string(c[0]) + ", " + to_string(c[1]) + ")";
+}
+
+// ---- Blade stations inside the passage (header §7, BladeGen port) -------------------------------------------
+
+// The sign changes of x_k - x along the points (a point exactly at x counts with the downstream ones).
+int polyline_crossings(std::span<const Vec2> p, double x) {
+    int n = 0;
+    for (std::size_t k = 0; k + 1 < p.size(); ++k)
+        if ((p[k][0] < x) != (p[k + 1][0] < x)) ++n;
+    return n;
+}
+
+void check_station_column(const geometry::PlaneSection& s, double x, const char* which) {
+    const int ns = polyline_crossings(s.suction_side, x), np = polyline_crossings(s.pressure_side, x);
+    require(ns == 1 && np == 1, std::string("the ") + which + " station's column m' = " + number(x) + " cuts the " +
+                                    "suction side's points " + to_string(ns) + " times and the pressure side's " +
+                                    to_string(np) + " times: exactly one node on each side is needed (Aungier 2003 "
+                                    "Sec. 5.3, Fig. 5-5)");
+}
+
+// One wall's blade_nodes nodes at the m' targets of one law from x_F to x_K (header §7).
+std::vector<Vec2> inside_wall_nodes(const CurveChain2& wall, int n, double xf, double xk, double s_f, double s_k,
+                                    const char* name) {
+    check_advances(wall, name);
+    const double tn = static_cast<double>(wall.piece_count());
+    const Vec2 a = wall.position(0.0), b = wall.position(tn);
+    require(a[0] < xf && xk < b[0], "the blade stations m' = " + number(xf) + " and " + number(xk) +
+                                        " are not strictly between the splits of " + name + " (" + number(a[0]) +
+                                        ", " + number(b[0]) + ")");
+    const double length = xk - xf;
+    require(s_f + s_k < length, "s_F + s_K (" + number(s_f) + " + " + number(s_k) +
+                                    ") is not below the m' length " + number(length) +
+                                    " from the first blade station to the last");
+    const std::vector<double> u = math::vinokur_exact_cells(n, length, s_f, s_k);
+    std::vector<Vec2> nodes(static_cast<std::size_t>(n));
+    double t0 = 0.0;
+    for (std::size_t k = 0; k < nodes.size(); ++k) {
+        const double target = k == 0 ? xf : k + 1 == nodes.size() ? xk : xf + u[k] * length;
+        t0 = math::brent_root([&](double t) { return wall.position(t)[0] - target; }, t0, tn, kRootTol).x;
+        nodes[k] = wall.position(t0);
+    }
+    return nodes;
+}
+
+HGrid build_inside(const geometry::PlaneSection& section, const HGridOptions& o, Walls walls, double chord,
+                   double pitch, const Vec2& le, const Vec2& te) {
+    const double xf = *o.first_station, xk = *o.station;
+    const double s_f = o.first_cell * chord, s_k = o.station_cell * chord;
+    check_station_column(section, xf, "first");
+    check_station_column(section, xk, "last");
+    const std::vector<Vec2> lo = inside_wall_nodes(walls.jmin, o.blade_nodes, xf, xk, s_f, s_k, "wall_jmin");
+    const std::vector<Vec2> hi = inside_wall_nodes(walls.jmax, o.blade_nodes, xf, xk, s_f, s_k, "wall_jmax");
+    const double h_f = lo.front()[1] - hi.front()[1], h_k = lo.back()[1] - hi.back()[1];
+    require(h_f > 0.0, "the blade's thickness along theta at the first station is " + number(h_f) +
+                           " (not > 0): the column does not cut the blade at two distinct nodes");
+    require(h_k > 0.0, "the blade's thickness along theta at the last station is " + number(h_k) +
+                           " (not > 0): the column does not cut the blade at two distinct nodes");
+    const double mf = 0.5 * (lo.front()[1] + hi.front()[1]), mk = 0.5 * (lo.back()[1] + hi.back()[1]);
+    const double inlet = o.inlet.value_or(section.leading_edge[0] - chord);
+    const double outlet = o.outlet.value_or(section.trailing_edge[0] + chord);
+    require(std::isfinite(inlet) && inlet < xf - s_f,
+            "the inlet " + number(inlet) + " must be finite and upstream of the last upstream periodic node at m' = " +
+                number(xf - s_f));
+    require(std::isfinite(outlet) && outlet > xk + s_k,
+            "the outlet " + number(outlet) +
+                " must be finite and downstream of the first downstream periodic node at m' = " + number(xk + s_k));
+    const double ti = std::tan(o.inlet_angle), to = std::tan(o.outlet_angle);
+    const Vec2 pf{xf - s_f, mf - s_f * ti}, in{inlet, mf - (xf - inlet) * ti};
+    const Vec2 pk{xk + s_k, mk + s_k * to}, out{outlet, mk + (outlet - xk) * to};
+    require(finite(in) && finite(out), "a periodic line's end point is not finite");
+    const std::vector<Vec2> up =
+        periodic_line(pf, in, o.upstream_nodes, s_f / std::cos(o.inlet_angle), "the first station's");
+    const std::vector<Vec2> down =
+        periodic_line(pk, out, o.downstream_nodes, s_k / std::cos(o.outlet_angle), "the last station's");
+    const int i_le = o.upstream_nodes, i_te = i_le + o.blade_nodes - 1, ni = i_te + 1 + o.downstream_nodes;
+    std::vector<Vec2> jmin(up.rbegin(), up.rend());
+    jmin.insert(jmin.end(), lo.begin(), lo.end());
+    jmin.insert(jmin.end(), down.begin(), down.end());
+    std::vector<Vec2> unmoved(up.rbegin(), up.rend());
+    unmoved.insert(unmoved.end(), hi.begin(), hi.end());
+    unmoved.insert(unmoved.end(), down.begin(), down.end());
+    const core::RigidTransform shift = core::RigidTransform::translation(math::Vec3{0.0, pitch, 0.0});
+    const std::vector<Vec2> jmax = core::moved_nodes(unmoved, shift);
+    const std::vector<double> v = math::vinokur_exact_cells(o.across_nodes, pitch, o.wall_cell * pitch, o.wall_cell * pitch);
+    core::Block block = core::loft_fill(jmin, jmax, v);
+    const int nj = block.nj();
+    for (const core::Face face : {core::Face::JMin, core::Face::JMax}) {
+        const int j = face == core::Face::JMin ? 0 : nj - 1;
+        block.mark(face, core::IndexRange{{0, j, 0}, {i_le - 1, j, 0}}, core::BoundaryKind::Periodic);
+        block.mark(face, core::IndexRange{{i_le, j, 0}, {i_te, j, 0}}, core::BoundaryKind::Wall);
+        block.mark(face, core::IndexRange{{i_te + 1, j, 0}, {ni - 1, j, 0}}, core::BoundaryKind::Periodic);
+    }
+    block.mark(core::Face::IMin, core::BoundaryKind::Inflow);
+    block.mark(core::Face::IMax, core::BoundaryKind::Outflow);
+    quality::Report report = quality::inspect(block);
+    if (!o.allow_folded && (report.orientation != 1 || report.nonpositive_cells > 0)) {
+        const core::Index3 first = report.scaled_jacobian.summary.argmin;
+        throw std::invalid_argument("hgrid: the fill has " + to_string(report.nonpositive_cells) +
+                                    " cells with a scaled Jacobian <= 0 (the least, " +
+                                    number(report.scaled_jacobian.summary.min) + ", at cell " +
+                                    cell_name(first) + "); orientation " + to_string(report.orientation));
+    }
+    core::Grid grid;
+    const std::size_t b = grid.add_block(std::move(block));
+    for (const auto& [i0, i1] : {std::pair{0, i_le - 1}, std::pair{i_te + 1, ni - 1}}) {
+        core::Patch patch;
+        patch.kind = core::PatchKind::Periodic;
+        patch.receiver = core::FaceRange{b, core::Face::JMin, core::IndexRange{{i0, 0, 0}, {i1, 0, 0}}};
+        patch.donor =
+            core::FaceRange{b, core::Face::JMax, core::IndexRange{{i0, nj - 1, 0}, {i1, nj - 1, 0}}};
+        patch.orientation = {1, 2, 3};
+        patch.transform = shift;
+        grid.add_patch(patch);
+    }
+    return HGrid{std::move(grid),       std::move(report),     i_le,  i_te,  le,     te,
+                 std::move(walls.jmin), std::move(walls.jmax), chord, inlet, outlet, i_te};
 }
 
 }  // namespace
@@ -321,6 +446,8 @@ HGrid build_hgrid(const geometry::PlaneSection& section, const HGridOptions& opt
                              : split_walls(std::move(pressure), std::move(suction));
     const Vec2 le = walls.jmin.position(0.0);
     const Vec2 te = walls.jmin.position(static_cast<double>(walls.jmin.piece_count()));
+    if (options.first_station)  // header §7 (BladeGen port): the blade stations inside the passage
+        return build_inside(section, options, std::move(walls), chord, pitch, le, te);
 
     // ---- §4: the nodes
     const double inlet = options.inlet.value_or(section.leading_edge[0] - chord);

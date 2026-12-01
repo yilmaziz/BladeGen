@@ -252,7 +252,10 @@ private:
     // solver page
     QLineEdit* case_name_ = nullptr;
     QComboBox *mode_ = nullptr, *exit_start_ = nullptr, *linear_ = nullptr;
-    QComboBox* kutta_form_ = nullptr;  ///< the Kutta condition: wall speeds (Eq. 5-34, default) or averaged (Eq. 13-58)
+    QComboBox* kutta_form_ = nullptr;  ///< the TE condition: Kutta wall speeds (Eq. 5-34, default), Kutta averaged
+                                       ///< (Eq. 13-58) or Gostelow fairing (TeHypothesis.hpp)
+    QDoubleSpinBox *gostelow_x0_ = nullptr, *gostelow_h_ = nullptr;  ///< Gostelow: fairing start, quadratic half width
+    QComboBox* gostelow_method_ = nullptr;   ///< Gostelow: local quadratic (default) or forward line (sensitivity only)
     QCheckBox *fixed_is_kappa_ = nullptr, *vel_is_rho_ = nullptr, *stop_sonic_ = nullptr, *measure_ = nullptr;
     QDoubleSpinBox *fixed_angle_ = nullptr, *lambda_rho_ = nullptr, *lambda_k_ = nullptr, *exit_start_deg_ = nullptr;
     QLineEdit *tol_rho_ = nullptr, *tol_w_ = nullptr, *tol_k_ = nullptr;

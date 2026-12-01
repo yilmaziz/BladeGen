@@ -987,11 +987,36 @@ QWidget* TurbolenzaWindow::solverPage()
     kutta_form_ = new QComboBox(kg);
     kutta_form_->addItem("Wall speeds W0 = W1 (Aungier 2003 Eq. 5-34)");
     kutta_form_->addItem("Averaged TE speeds (Aungier 2000 Eq. 13-58)");
-    kutta_form_->setCurrentIndex(d.kutta_form == T::KuttaForm::Averaged ? 1 : 0);
+    kutta_form_->addItem("Gostelow fairing (rounded TE, ARC CP 872 Sec. 5)");
+    kutta_form_->setCurrentIndex(d.te_condition == T::TeCondition::GostelowFairing ? 2
+                                 : d.kutta_form == T::KuttaForm::Averaged       ? 1
+                                                                                : 0);
     kutta_form_->setToolTip("Wall speeds: the residual is W_SS - W_PS at the last blade station (the default).\n"
                             "Averaged: W~ = W/2 + W_m / (cos beta0 + cos beta1) on each wall, the average of the flow "
                             "inside and outside the row (Aungier 2000 Eq. 13-58), in the residual and in the "
-                            "exit-angle correction; recommended for large beta0 - beta1 at the trailing edge.");
+                            "exit-angle correction; recommended for large beta0 - beta1 at the trailing edge.\n"
+                            "Gostelow fairing: the coupled Kutta solve (wall speeds) first, then fixed-exit solves and a "
+                            "bracketed Brent search for equal faired static pressures in the TE plane (the surface Cp "
+                            "extrapolated straight from x0 with the tangent at x0). Inviscid, coupled mode only.");
+    gostelow_x0_ = dspin(kg, 0.5, 0.99, 3, 0.01);
+    gostelow_x0_->setValue(d.gostelow.fairing.x0);
+    gostelow_x0_->setToolTip("Fairing start x0 of the geometric LE-to-TE-point chord (Gostelow: 0.85)");
+    gostelow_method_ = new QComboBox(kg);
+    gostelow_method_->addItem("tangent: LS quadratic over [x0 - h, x0 + h] (default)");
+    gostelow_method_->addItem("LS line over [x0, 0.95] (sensitivity only, not Gostelow's tangent)");
+    gostelow_method_->setCurrentIndex(d.gostelow.fairing.method == T::TangentMethod::ForwardLine ? 1 : 0);
+    gostelow_h_ = dspin(kg, 0.005, 0.2, 3, 0.005);
+    gostelow_h_->setValue(d.gostelow.fairing.half_width);
+    gostelow_h_->setToolTip("Half width h of the quadratic fit window (default 0.03); at least 4 wall nodes are needed");
+    auto gostelow_enable = [this] {
+        const bool on = kutta_form_->currentIndex() == 2;
+        gostelow_x0_->setEnabled(on);
+        gostelow_method_->setEnabled(on);
+        gostelow_h_->setEnabled(on && gostelow_method_->currentIndex() == 0);
+    };
+    connect(kutta_form_, &QComboBox::currentIndexChanged, this, gostelow_enable);
+    connect(gostelow_method_, &QComboBox::currentIndexChanged, this, gostelow_enable);
+    gostelow_enable();
     auto* es = new QHBoxLayout;
     exit_start_ = new QComboBox(kg);
     exit_start_->addItems({"blade_te_angle", "manual"});
@@ -1000,7 +1025,10 @@ QWidget* TurbolenzaWindow::solverPage()
     exit_start_deg_->setValue(d.initial_exit_angle_deg.value_or(20.0));
     es->addWidget(exit_start_);
     es->addWidget(exit_start_deg_);
-    kf->addRow("Kutta condition", kutta_form_);
+    kf->addRow("TE condition", kutta_form_);
+    kf->addRow("Gostelow x0", gostelow_x0_);
+    kf->addRow("Gostelow tangent", gostelow_method_);
+    kf->addRow("Gostelow half width h", gostelow_h_);
     kf->addRow("Kutta tolerance ε_K", tol_k_);
     kf->addRow("max Kutta corrections", max_k_);
     kf->addRow("relaxation λ_K", lambda_k_);
@@ -1137,6 +1165,11 @@ T::CaseSettings TurbolenzaWindow::settings() const
     s.max_kutta_iterations = max_k_->value();
     s.kutta_relaxation = lambda_k_->value();
     s.kutta_form = kutta_form_->currentIndex() == 1 ? T::KuttaForm::Averaged : T::KuttaForm::WallSpeeds;
+    s.te_condition = kutta_form_->currentIndex() == 2 ? T::TeCondition::GostelowFairing : T::TeCondition::Kutta;
+    s.gostelow.fairing.x0 = gostelow_x0_->value();
+    s.gostelow.fairing.method =
+        gostelow_method_->currentIndex() == 1 ? T::TangentMethod::ForwardLine : T::TangentMethod::LocalQuadratic;
+    s.gostelow.fairing.half_width = gostelow_h_->value();
     s.initial_exit_angle_mode = exit_start_->currentIndex() == 1 ? T::ExitAngleStart::Manual : T::ExitAngleStart::BladeTeAngle;
     if (exit_start_->currentIndex() == 1) s.initial_exit_angle_deg = exit_start_deg_->value();
     s.threads = threads_->value();

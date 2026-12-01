@@ -437,6 +437,9 @@ TEST_CASE("run file: malformed and partial files are refused", "[turbolenza][run
     refused_solution([](json& j) { j["result"]["solution"]["mach"]["v"].erase(0); }, "a field one value short");
     refused_solution([](json& j) { j["result"]["solution"]["mach"]["n_eta"] = 3; }, "a field of another shape");
     refused_solution([](json& j) { j["result"]["records"][0]["density_change"] = nullptr; }, "null for a number");
+    refused_solution([](json& j) { j["result"]["solution"]["W_theta"] = {{"n_m", 0}, {"n_eta", 0}, {"v", json::array()}}; },
+                     "a field that is not on the grid's nodes");
+    refused_solution([](json& j) { j["result"]["solution"]["suction"]["mach"].erase(0); }, "a surface column one value short");
     refused_solution(
         [](json& j) {
             auto& v = j["result"]["solution"]["grid"]["node_y"]["v"];

@@ -19,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -1261,8 +1262,57 @@ Grid rebuilt_grid(const Grid& saved, const RunResult& r, const Case& c, const st
                               first));
 }
 
+/// The shapes that belong together: every node field of a solution on its grid's nodes, every column of a surface
+/// as long as its x/c (a value list may be empty where the run did not form it), the boundary layer's columns.
+void check_shapes(const RunResult& r, const std::string& where)
+{
+    if (r.solution) {
+        const SolutionData& d = *r.solution;
+        const int nm = d.grid.n_m(), ne = d.grid.n_eta();
+        const std::pair<const char*, const Field*> node_fields[] = {{"psi", &d.psi},   {"density", &d.density}, {"pressure", &d.pressure},
+                                                                    {"temperature", &d.temperature}, {"mach", &d.mach}, {"W", &d.W},
+                                                                    {"W_m", &d.W_m}, {"W_theta", &d.W_theta}};
+        auto field = [&](const std::string& name, const Field& f) {
+            if (f.n_m != nm || f.n_eta != ne)
+                refuse(where + ".solution." + name, std::format("a field of {} x {} nodes on a grid of {} x {}", f.n_m, f.n_eta, nm, ne));
+        };
+        for (const auto& [name, f] : node_fields) field(name, *f);
+        if (d.absolute)
+            for (const auto& [name, f] : {std::pair<const char*, const Field*>{"C_theta", &d.absolute->C_theta},
+                                          std::pair<const char*, const Field*>{"C", &d.absolute->C},
+                                          std::pair<const char*, const Field*>{"alpha", &d.absolute->alpha},
+                                          std::pair<const char*, const Field*>{"mach", &d.absolute->mach},
+                                          std::pair<const char*, const Field*>{"total_pressure", &d.absolute->total_pressure},
+                                          std::pair<const char*, const Field*>{"total_temperature", &d.absolute->total_temperature}})
+                field(std::string("absolute.") + name, *f);
+        for (const auto& [name, v] : {std::pair<const char*, const std::vector<double>*>{"station_radius", &d.station_radius},
+                                      std::pair<const char*, const std::vector<double>*>{"station_thickness", &d.station_thickness}})
+            if (!v->empty() && v->size() != static_cast<std::size_t>(nm))
+                refuse(where + ".solution." + name, std::format("{} values for {} stations", v->size(), nm));
+        for (const auto& [name, s] : {std::pair<const char*, const SurfaceData*>{"suction", &d.suction},
+                                      std::pair<const char*, const SurfaceData*>{"pressure_side", &d.pressure_side}}) {
+            const std::size_t n = s->x_c.size();
+            for (const auto& [col, v, may_be_empty] :
+                 {std::tuple<const char*, const std::vector<double>*, bool>{"m_c", &s->m_c, false}, {"mach", &s->mach, false},
+                  {"pressure", &s->pressure, false}, {"dunavant_S", &s->dunavant_S, true}, {"cp_static", &s->cp_static, true}})
+                if (v->size() != n && !(may_be_empty && v->empty()))
+                    refuse(where + ".solution." + name + "." + col, std::format("{} values beside {} x/c", v->size(), n));
+        }
+    }
+    if (r.viscous)
+        for (const auto& [name, s] : {std::pair<const char*, const BoundaryLayerSurfaceData*>{"suction", &r.viscous->suction},
+                                      std::pair<const char*, const BoundaryLayerSurfaceData*>{"pressure_side", &r.viscous->pressure_side}}) {
+            const std::size_t n = s->x_c.size();
+            for (const std::vector<double>* v : {&s->f, &s->x, &s->W_e, &s->rho_e, &s->T_e, &s->mu, &s->theta, &s->delta_star, &s->delta,
+                                                 &s->H, &s->H_k, &s->c_f, &s->Lambda, &s->Re_theta, &s->mass_deficit})
+                if (v->size() != n) refuse(where + ".viscous." + name, std::format("a column of {} values beside {} x/c", v->size(), n));
+            if (s->regime.size() != n) refuse(where + ".viscous." + name + ".regime", std::format("{} values beside {} x/c", s->regime.size(), n));
+        }
+}
+
 void rebuild_grids(RunResult& r, const Case& c, const std::string& where)
 {
+    check_shapes(r, where);
     if (r.solution) r.solution->grid = rebuilt_grid(r.solution->grid, r, c, where + ".solution.grid");
     if (r.gostelow && r.gostelow->kutta) {
         auto k = std::make_shared<RunResult>(*r.gostelow->kutta);

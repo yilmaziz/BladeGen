@@ -16,7 +16,7 @@ endif()
 add_library(turbolenza_core STATIC ${TURBOLENZA_CORE_SOURCES})
 add_library(turbolenza::core ALIAS turbolenza_core)
 target_include_directories(turbolenza_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>)
-target_link_libraries(turbolenza_core PUBLIC Eigen3::Eigen bladegen::json PRIVATE bladegen::compiler_flags)
+target_link_libraries(turbolenza_core PUBLIC Eigen3::Eigen bladegen::json enigma::port PRIVATE bladegen::compiler_flags)
 
 # OpenMP: the node loops of a pass (coefficients, flow, gas state) run on the chosen cores.
 find_package(OpenMP QUIET COMPONENTS CXX)

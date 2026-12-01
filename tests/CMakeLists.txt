@@ -48,3 +48,15 @@ if(TURBOLENZA_TESTS)
     endif()
     catch_discover_tests(test_turbolenza DISCOVERY_MODE PRE_TEST TEST_SPEC "${BLADEGEN_TEST_SPEC}" PROPERTIES ${_props})
 endif()
+
+# The ENIGMAgrid port (src/enigma/PORT.md): ENIGMAgrid's own module tests (tests/check.hpp, no framework), one
+# executable per module as in ENIGMAgrid, adapted only in the data path (tests/enigma/data).
+set(ENIGMA_PORT_TESTS spacing poly function roots quadrature vec curve param transform block grid boundary tfi bladegen metrics hgrid)
+foreach(module ${ENIGMA_PORT_TESTS})
+    add_executable(enigma_test_${module} enigma/test_${module}.cpp)
+    target_link_libraries(enigma_test_${module} PRIVATE enigma::port bladegen::compiler_flags)
+    target_include_directories(enigma_test_${module} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/enigma)
+    target_compile_definitions(enigma_test_${module} PRIVATE ENIGMA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/enigma")
+    add_test(NAME enigma.${module} COMMAND enigma_test_${module})
+    set_tests_properties(enigma.${module} PROPERTIES TIMEOUT 300)
+endforeach()

@@ -40,4 +40,6 @@ target_link_libraries(bladegen_lib
     PRIVATE bladegen::compiler_flags)
 set_target_properties(bladegen_lib PROPERTIES OUTPUT_NAME bladegen_core)
 
+# The ENIGMAgrid port (src/enigma/PORT.md): the H-grid of TURBOlenza's general solver.
+add_subdirectory(enigma)
 add_subdirectory(turbolenza)

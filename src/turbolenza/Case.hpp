@@ -21,6 +21,7 @@
 #include "turbolenza/BoundaryLayer.hpp"
 #include "turbolenza/Cascade.hpp"
 #include "turbolenza/Config.hpp"
+#include "turbolenza/Diffusion.hpp"
 #include "turbolenza/Field.hpp"
 #include "turbolenza/Flow.hpp"
 #include "turbolenza/Grid.hpp"
@@ -359,6 +360,26 @@ struct RunSummary
     double mass_flow_per_depth = 0.0;
     std::string mass_flow_source;
     std::optional<RotorSummary> rotor;  ///< not in v1: rotating rows only
+    // not in v1 (Diffusion.hpp): the blade-loading indicators and the stagnation points
+    /// D_eq, DH, DF of the reported solution (its basis says which: a two-way BL run's is the final inviscid solve of
+    /// the coupling, the displacement-corrected potential flow); empty when refused, diffusion_note says why
+    std::optional<DiffusionIndicators> diffusion;
+    std::string diffusion_note;
+    /// a two-way BL run: the indicators of its first, uncoupled inviscid solve (BL iteration 0)
+    std::optional<DiffusionIndicators> diffusion_uncoupled;
+    std::string diffusion_uncoupled_note;
+    /// the LE stagnation point of the reported solution (the dividing-streamline estimate); empty when refused
+    std::optional<StagnationPoint> stagnation;
+    std::string stagnation_note;
+    /// the rear: no stagnation point is resolved; the Kutta (TE) station's wall nodes stand in for it by
+    /// construction.  Grid nodes as drawn (the jmax node on the +pitch neighbour); x/c on the reference blade.
+    struct RearStation
+    {
+        int station_i = -1;
+        Point ss, ps;
+        double x_c_ss = 0.0, x_c_ps = 0.0;
+    };
+    std::optional<RearStation> rear;
 };
 
 struct RunResult;

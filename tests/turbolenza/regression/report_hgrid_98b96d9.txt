@@ -1,0 +1,68 @@
+================================================================
+SOLVER RESULT
+================================================================
+
+Case
+  name                      : dump
+  mode                      : coupled_kutta
+  status                    : converged
+  chord Reynolds number     : 1.32765e+06
+
+Convergence
+  converged                 : True
+  coupled passes            : 1008 (+ final evaluation)
+  density error             : 6.258e-09
+  velocity error            : 2.995e-08
+  Kutta error eps_K         : 9.877e-06
+  Kutta residual            : +1.083e-03 m/s
+
+Flow
+  beta_in                   : 45.0000 deg
+  beta_out                  : 24.702954 deg
+  turning                   : 20.2970 deg
+  max Mach                  : 0.6496 at node (32, 0)
+  min/max density           : 1.00039 / 1.17195 kg/m^3
+  min/max pressure          : 76306 / 95234.2 Pa
+  min/max temperature       : 265.724 / 283.091 K
+
+Kutta condition (TE station i = 105)
+  form                      : wall speeds W_SS = W_PS (Aungier 2003 Eq. 5-34)
+  R_K, eps_K (of the form)  : +1.083e-03 m/s, 9.877e-06
+  wall speeds W_SS, W_PS    : 109.625634, 109.624551 m/s
+  averaged W~_SS, W~_PS     : nan, nan m/s
+  wall angles beta0, beta1  : 6.8123, 12.3904 deg (eta = 0 / 1; SS on eta = 0)
+
+Surface
+  SS peak Mach              : 0.6496 at x/c = 0.2024
+  PS peak Mach              : 0.4410 at x/c = 0.0481
+  TE SS Mach                : 0.3255
+  TE PS Mach                : 0.3255
+
+Linear algebra
+  ||F Psi - Q||_inf         : 6.800e-16
+  solver                    : SparseLU (Eigen, COLAMD)
+
+Mass flow
+  mdot/depth                : 16.169008 kg/(m s)
+  source                    : derived from the inlet Mach number
+  max station error         : 2.220e-16
+  blade median error        : nan
+
+Grid: ENIGMAgrid H-grid, general solver
+  mesh                      : ENIGMAgrid H-grid 128 x 25, blade stations inside (first 25, last = Kutta column 105), level 0, c_ref = 0.127 m, exit rebuilt at 24.702954365 deg
+  layout                    : inside
+  Kutta column              : i = 105, x_K = 0.99 axial (m' = 0.830283862); x/c of its nodes 0.992870 / 0.992494
+  first blade station       : i = 25, x_F = 0.01 axial; x/c of its nodes 0.032248 / 0.007192
+  Kutta condition           : equal wall speeds at the Kutta column, not at the trailing edge
+  W at the column           : 109.625634 (jmin) / 109.624551 (jmax) m/s
+  exit rebuilds             : 1008
+  least scaled Jacobian     : 0.3672
+
+Runtime
+  solver wall time          : 0.000 s
+  process CPU time          : 0.000 s
+  effective CPU cores       : 0.00
+  threads                   : 1
+  logical CPUs available    : 20
+
+================================================================

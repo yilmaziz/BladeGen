@@ -695,6 +695,72 @@ Case build_case(const CaseSettings& settings, const StreamSurfaceBlade& blade)
 
 namespace {
 
+// Not in v1 (Diffusion.hpp): the indicators, the LE stagnation point and the rear (Kutta) station of one solution,
+// from its node fields.  Refusals are kept as notes: the rest of the summary does not depend on them.
+struct IndicatorFields
+{
+    const Field *node_m, *node_y, *density, *W_m, *W_theta, *W, *psi;
+};
+
+void diffusion_of(const Case& c, const IndicatorFields& f, const std::vector<int>& stations, int ss_j,
+                  const std::vector<double>& x_c_ss, const std::string& basis, std::optional<DiffusionIndicators>& out,
+                  std::string& note)
+{
+    if (c.settings.stream_surface == StreamSurfaceKind::Layer) {
+        note = "not formed on a stream sheet (layer mode): the station averages need b r weights and DF the "
+               "radius-weighted form, neither implemented (Diffusion.hpp)";
+        return;
+    }
+    try {
+        const int last = f.node_m->n_m - 1;
+        const StationAverage in = station_mass_average(*f.node_m, *f.node_y, *f.density, *f.W_m, *f.W_theta, 0);
+        const StationAverage ex = station_mass_average(*f.node_m, *f.node_y, *f.density, *f.W_m, *f.W_theta, last);
+        std::vector<double> W_ss;
+        for (int i : stations) W_ss.push_back((*f.W)(i, ss_j));
+        out = diffusion_indicators(in, ex, W_ss, x_c_ss, stations, ss_j, c.cascade.solidity, basis);
+    } catch (const std::exception& error) {
+        note = error_type_name(error) + ": " + error.what();
+    }
+}
+
+void stagnation_of(const Case& c, const IndicatorFields& f, int first_blade_i, const Point& periodic, RunSummary& sum)
+{
+    try {
+        if (!c.cascade.active_curves) throw DiffusionError("the cascade has no C2 curves");
+        sum.stagnation = leading_edge_stagnation(*f.node_m, *f.node_y, *f.psi, *f.W, first_blade_i, periodic,
+                                                 c.cascade.active_curves->suction, c.cascade.active_curves->pressure,
+                                                 c.cascade.active.leading_edge_point,
+                                                 c.cascade.active.trailing_edge_point);
+    } catch (const std::exception& error) {
+        sum.stagnation_note = error_type_name(error) + ": " + error.what();
+    }
+}
+
+void rear_of(const Case& c, const SolutionData& d, RunSummary& sum)
+{
+    if (!d.kutta_te) return;
+    const int i = d.kutta_te->station_i, J = d.grid.n_eta() - 1;
+    if (i < 0 || i >= d.grid.n_m()) return;
+    const int ss_j = d.kutta_te->ss_j, ps_j = ss_j == 0 ? J : 0;
+    const Point t = d.grid.boundaries.periodic_translation;
+    RunSummary::RearStation r;
+    r.station_i = i;
+    r.ss = {d.grid.node_m(i, ss_j), d.grid.node_y(i, ss_j)};
+    r.ps = {d.grid.node_m(i, ps_j), d.grid.node_y(i, ps_j)};
+    auto back = [&](const Point& p, int j) { return j == J ? Point{p.m - t.m, p.y - t.y} : p; };
+    const std::vector<double> x = chordwise_coordinate({back(r.ss, ss_j), back(r.ps, ps_j)}, c.cascade.active.leading_edge_point,
+                                                       c.cascade.active.trailing_edge_point);
+    r.x_c_ss = x[0];
+    r.x_c_ps = x[1];
+    sum.rear = r;
+}
+
+IndicatorFields fields_of(const Solution& s)
+{
+    return {&s.grid->node_m, &s.grid->node_y, &s.density, &s.flow.W_m, &s.flow.W_theta, &s.flow.W, &s.psi};
+}
+
+
 // The timed solve of run_case on `grid0` (the case's grid, or for the Gostelow family rebuild_exit of it):
 // coupled (the Kutta loop) or at the grid's fixed angle; config.flow's angle is exit_angle_deg.  For the case's
 // own grid, mode and angle this is v1 run_case exactly (run_case below calls it so).
@@ -823,6 +889,32 @@ RunResult run_on_grid(const Case& c, const std::shared_ptr<const Grid>& grid0, S
             sum.mass_flow_per_depth = p.mass_flow_per_depth;
             sum.mass_flow_source = p.mass_flow_source;
             if (d.absolute && c.triangle) sum.rotor = rotor_summary(d, *c.triangle, config.gas);
+            {  // not in v1: the indicators and the stagnation points (Diffusion.hpp)
+                std::string basis = "inviscid solution";
+                if (viscous && s.bl_coupling == BlCoupling::OneWay)
+                    basis = "inviscid solution (one-way boundary layer: no displacement correction)";
+                else if (viscous)
+                    basis = std::format("final inviscid solve of the BL coupling (displacement-corrected potential flow, BL "
+                                        "iteration {})",
+                                        viscous->history.empty() ? 0 : viscous->history.back().k);
+                diffusion_of(c, fields_of(sol), b.stations, b.ss_j, b.x_c_ss, basis, sum.diffusion, sum.diffusion_note);
+                if (viscous && s.bl_coupling == BlCoupling::TwoWay) {
+                    if (viscous->inviscid && viscous->inviscid != solution) {
+                        try {
+                            const BladeSurfaces b0 = blade_surfaces(*viscous->inviscid);
+                            diffusion_of(c, fields_of(*viscous->inviscid), b0.stations, b0.ss_j, b0.x_c_ss,
+                                         "first inviscid solve of the BL coupling (BL iteration 0, uncoupled)",
+                                         sum.diffusion_uncoupled, sum.diffusion_uncoupled_note);
+                        } catch (const std::exception& error) {
+                            sum.diffusion_uncoupled_note = error_type_name(error) + ": " + error.what();
+                        }
+                    } else {
+                        sum.diffusion_uncoupled_note = "the first inviscid solve is the reported one";
+                    }
+                }
+                stagnation_of(c, fields_of(sol), sol.grid->first_blade_i, sol.grid->boundaries.periodic_translation, sum);
+                rear_of(c, d, sum);
+            }
             r.summary = sum;
         } catch (const std::exception& error) {
             r.postprocess_error = error_type_name(error) + ": " + error.what();
@@ -1069,6 +1161,15 @@ RunResult run_hgrid(const Case& c, RunObserver* observer, const std::atomic<bool
             sum.temperature_max = hi_of(d.temperature);
             sum.mass_flow_per_depth = sol.mass_flow_per_depth;
             sum.mass_flow_source = c.mass_flow_source;
+            {  // not in v1: the indicators and the stagnation points (Diffusion.hpp); the suction-surface wall nodes
+               // i_le .. i_te of jmin or jmax
+                const IndicatorFields f{&d.grid.node_m, &d.grid.node_y, &d.density, &d.W_m, &d.W_theta, &d.W, &d.psi};
+                std::vector<int> stations;
+                for (int i = at.i_le; i <= at.i_te; ++i) stations.push_back(i);
+                diffusion_of(c, f, stations, ss_j, d.suction.x_c, "inviscid solution", sum.diffusion, sum.diffusion_note);
+                stagnation_of(c, f, at.i_le, d.grid.boundaries.periodic_translation, sum);
+                rear_of(c, d, sum);
+            }
             r.summary = sum;
         } catch (const std::exception& error) {
             r.postprocess_error = error_type_name(error) + ": " + error.what();
@@ -1613,6 +1714,63 @@ std::string format_run_report(const RunResult& r)
                           {"PS peak Mach", std::format("{:.4f} at x/c = {:.4f}", s.ps_peak_mach, s.ps_peak_x_c)},
                           {"TE SS Mach", std::format("{:.4f}", s.te_ss_mach)},
                           {"TE PS Mach", std::format("{:.4f}", s.te_ps_mach)}});
+        // not in v1 (Diffusion.hpp): the blade-loading indicators and the stagnation points
+        auto indicator_block = [&](const std::string& title, const std::optional<DiffusionIndicators>& di,
+                                   const std::string& note) {
+            if (!di) {
+                block(title, {{"not available", note}});
+                return;
+            }
+            const DiffusionIndicators& q = *di;
+            auto flag = [](bool exceeded) { return exceeded ? std::string("EXCEEDED") : std::string("ok"); };
+            block(title,
+                  {{"basis", q.basis},
+                   {"D_eq = W_max / W2", std::format("{:.4f}  [{}; separation guideline > {:g}]", q.D_eq,
+                                                     flag(q.D_eq_exceeded), kEquivalentDiffusionLimit)},
+                   {"de Haller W2 / W1", std::format("{:.4f}  [{}; separation guideline < {:g}]", q.de_haller,
+                                                     flag(q.de_haller_exceeded), kDeHallerLimit)},
+                   {"diffusion factor DF", std::format("{:.4f}  [{}; separation guideline > {:g}]", q.DF,
+                                                       flag(q.DF_exceeded), kDiffusionFactorLimit)},
+                   {"W1 (far inlet, mass avg)", std::format("{:.4f} m/s (W_m {:.4f}, W_theta {:.4f}; spread {:.2e})",
+                                                            q.inlet.W, q.inlet.W_m, q.inlet.W_theta, q.inlet.spread)},
+                   {"W2 (far exit, mass avg)", std::format("{:.4f} m/s (W_m {:.4f}, W_theta {:.4f}; spread {:.2e})",
+                                                           q.exit.W, q.exit.W_m, q.exit.W_theta, q.exit.spread)},
+                   {"W_max (SS wall nodes)", std::format("{:.4f} m/s at x/c {:.4f} (node ({}, {}))", q.W_max_ss,
+                                                         q.W_max_ss_x_c, q.W_max_ss_i, q.ss_j)},
+                   {"solidity sigma (solver's)", std::format("{:.7f}", q.solidity)},
+                   {"thresholds", "exceeded only strictly beyond the value (equal is ok)"}});
+        };
+        indicator_block("Diffusion indicators (inviscid; Lieblein 1959, de Haller 1953, NACA RM E53D01)", s.diffusion,
+                        s.diffusion_note);
+        if (s.diffusion_uncoupled || !s.diffusion_uncoupled_note.empty())
+            indicator_block("Diffusion indicators, first inviscid solve (BL iteration 0)", s.diffusion_uncoupled,
+                            s.diffusion_uncoupled_note);
+        {
+            std::vector<std::pair<std::string, std::string>> rows;
+            if (s.stagnation) {
+                const StagnationPoint& p = *s.stagnation;
+                rows = {{"LE stagnation point", std::format("x/c {:.5f}, y/c {:+.5f} on the {} surface", p.x_c, p.y_c,
+                                                            p.surface == Surface::Suction ? "suction" : "pressure")},
+                        {"arc length from LE point", std::format("{:.5f} c (signed s {:+.5f} c, + SS / - PS)", p.arc_from_le,
+                                                                 p.signed_arc)},
+                        {"side", p.side_resolved ? std::string("resolved (|s| > uncertainty)")
+                                                 : std::string("NOT RESOLVED (|s| <= uncertainty)")},
+                        {"uncertainty", std::format("{:.2e} c (spread of: quadratic s {:+.5f} c, surface-speed s {:+.5f} c "
+                                                    "at station {})",
+                                                    p.uncertainty, p.signed_arc_quadratic, p.signed_arc_speed,
+                                                    p.speed_station)},
+                        {"continuation length", std::format("{:.5f} c from column i = {}", p.continuation_length,
+                                                            p.last_station)},
+                        {"method", p.method}};
+            } else {
+                rows = {{"LE stagnation point", "not available: " + s.stagnation_note}};
+            }
+            if (s.rear)
+                rows.emplace_back("rear", std::format("not resolved: the Kutta condition at station i = {} stands in for "
+                                                      "it (wall nodes x/c SS {:.5f}, PS {:.5f})",
+                                                      s.rear->station_i, s.rear->x_c_ss, s.rear->x_c_ps));
+            block("Stagnation points", rows);
+        }
         block("Linear algebra", {{"||F Psi - Q||_inf", std::format("{:.3e}", last->linear_residual)},
                                  {"solver", r.runtime.linear_solver}});
         block("Mass flow", {{"mdot/depth", std::format("{:.6f} kg/(m s)", s.mass_flow_per_depth)},
@@ -2205,6 +2363,64 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
                                              {"total_temperature_ratio", num(o.total_temperature_ratio)},
                                              {"euler_work_j_kg", num(o.euler_work)},
                                              {"total_enthalpy_rise_j_kg", num(o.total_enthalpy_rise)}};
+    }
+    if (r.summary && results.is_object()) {  // not in v1 (Diffusion.hpp): new keys only
+        const RunSummary& m = *r.summary;
+        auto station = [](const StationAverage& a) {
+            return json{{"station", a.station},          {"W_m_s", num(a.W)},       {"W_m_m_s", num(a.W_m)},
+                        {"W_theta_m_s", num(a.W_theta)}, {"spread", num(a.spread)}, {"averaging", "mass"}};
+        };
+        auto indicators = [&](const std::optional<DiffusionIndicators>& di, const std::string& note) {
+            if (!di) return json{{"available", false}, {"note", note}};
+            const DiffusionIndicators& q = *di;
+            return json{{"available", true},
+                        {"basis", q.basis},
+                        {"D_eq", num(q.D_eq)},
+                        {"D_eq_exceeded", q.D_eq_exceeded},
+                        {"D_eq_limit", num(kEquivalentDiffusionLimit)},
+                        {"de_haller", num(q.de_haller)},
+                        {"de_haller_exceeded", q.de_haller_exceeded},
+                        {"de_haller_limit", num(kDeHallerLimit)},
+                        {"diffusion_factor", num(q.DF)},
+                        {"diffusion_factor_exceeded", q.DF_exceeded},
+                        {"diffusion_factor_limit", num(kDiffusionFactorLimit)},
+                        {"inlet", station(q.inlet)},
+                        {"exit", station(q.exit)},
+                        {"W_max_ss_m_s", num(q.W_max_ss)},
+                        {"W_max_ss_x_c", num(q.W_max_ss_x_c)},
+                        {"W_max_ss_node", {q.W_max_ss_i, q.ss_j}},
+                        {"solidity", num(q.solidity)}};
+        };
+        data["results"]["diffusion_indicators"] = indicators(m.diffusion, m.diffusion_note);
+        if (m.diffusion_uncoupled || !m.diffusion_uncoupled_note.empty())
+            data["results"]["diffusion_indicators_uncoupled"] = indicators(m.diffusion_uncoupled, m.diffusion_uncoupled_note);
+        if (m.stagnation) {
+            const StagnationPoint& p = *m.stagnation;
+            data["results"]["stagnation_point"] = {{"available", true},
+                                                   {"x_c", num(p.x_c)},
+                                                   {"y_c", num(p.y_c)},
+                                                   {"m_c", num(p.point.m)},
+                                                   {"y_cascade_c", num(p.point.y)},
+                                                   {"surface", p.surface == Surface::Suction ? "suction" : "pressure"},
+                                                   {"arc_from_le_c", num(p.arc_from_le)},
+                                                   {"signed_arc_c", num(p.signed_arc)},
+                                                   {"signed_arc_quadratic_c", num(p.signed_arc_quadratic)},
+                                                   {"signed_arc_speed_c", num(p.signed_arc_speed)},
+                                                   {"speed_station", p.speed_station},
+                                                   {"side_resolved", p.side_resolved},
+                                                   {"uncertainty_c", num(p.uncertainty)},
+                                                   {"continuation_length_c", num(p.continuation_length)},
+                                                   {"last_station", p.last_station},
+                                                   {"method", p.method}};
+        } else {
+            data["results"]["stagnation_point"] = {{"available", false}, {"note", m.stagnation_note}};
+        }
+        if (m.rear)
+            data["results"]["rear_stagnation"] = {{"resolved", false},
+                                                  {"kutta_station", m.rear->station_i},
+                                                  {"x_c_ss", num(m.rear->x_c_ss)},
+                                                  {"x_c_ps", num(m.rear->x_c_ps)},
+                                                  {"note", "the Kutta condition stands in for the rear stagnation point"}};
     }
     if (r.gostelow) {  // not in v1: the closure, kept apart from the raw flow's files
         const GostelowData& gd = *r.gostelow;

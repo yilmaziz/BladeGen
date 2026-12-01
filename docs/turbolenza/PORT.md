@@ -288,6 +288,30 @@ W~0 = W~1, i.e. W0 (3 c0 + c1) = W1 (c0 + 3 c1) with wall tangency. `Kutta.hpp` 
 The general-mesh solve (`GeneralSolver`) refuses `Averaged`. The designer selects it under "Kutta
 condition"; the run report and `run_summary.json` (`kutta_te`) show both forms at the TE station.
 
+## Not a port: the Gostelow rounded-TE condition (`TeHypothesis.hpp`, 2026-12-01)
+
+`CaseSettings::te_condition` (`TeCondition`, `Config.hpp`): `Kutta` (default) is the coupled Kutta solve above,
+bit for bit (`run_case` takes the same code path). `GostelowFairing` ("gostelow_fairing") applies Gostelow,
+Lewkowicz & Shaalan, ARC CP 872, Sec. 5 (pp. 13-14, Figs. 7, 8): equal static pressure coefficients in the TE plane
+after "fairing in" both surfaces by extrapolating them tangentially from 85 % chord. Miller & Serovy, NASA TN D-7549
+(pp. 12-13), call it the most successful of the hypotheses they compared.
+
+Source-derived: static pressure (Cp = (p - p1) / q1, a common reference), x0 = 0.85 of the geometric LE-to-TE-point
+chord, a straight extrapolation, the TE plane x/c = 1, R_G = L_SS(1) - L_PS(1) = 0 over a family of solutions at
+fixed outlet angles. Ours (settings, defaults first): the tangent comes from a least-squares quadratic over
+[x0 - 0.03, x0 + 0.03] (Householder QR in centred and scaled coordinates, value and slope exactly at x0); the
+forward line over [x0, 0.95] is for sensitivity studies only. A fit needs parameters + 1 nodes and a condition number
+<= 1e6; a window beyond the data is refused, and nothing is substituted. x_int is diagnostic only (parallel lines:
+none, nearly parallel: flagged). The outer search runs converged `FixedExit` solves at `rebuild_exit(grid, beta)`
+(`FixedExitFamily`, cached by the exact angle), bracketed from the coupled Kutta angle at +-1 deg and widened by 1 deg
+toward the secant root up to +-5 deg, then Brent. A run is accepted only when BOTH the sign-changing bracket is
+narrower than 0.005 deg AND |R_G| < 1e-4. Any unconverged solve, refused fit or missing bracket is a reported failure.
+The pressure residual never enters Eq. 13-57. The reported solution is the RAW fixed-exit solution at the accepted
+angle. The faired Cp, p and isentropic Mach are kept apart in `RunResult::gostelow` and in the `gostelow_*.csv`
+files. Refused: fixed-exit mode, the boundary layer, rotating rows, and no inlet Mach number. The designer offers it
+as the third "TE condition" entry, with x0, the tangent method and h. The general-mesh solve (`GeneralSolver`) has
+no surface data and is not wired.
+
 ## Build and test (Windows, the `bladegen` conda env)
 
 ```

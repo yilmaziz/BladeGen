@@ -25,8 +25,11 @@
 #include "turbolenza/Flow.hpp"
 #include "turbolenza/Grid.hpp"
 #include "turbolenza/GridData.hpp"
+#include "turbolenza/TeHypothesis.hpp"
 
 #include <atomic>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -94,6 +97,13 @@ struct CaseSettings
     /// not in v1: the TE quantity of the Kutta condition, the wall speeds (Aungier 2003 Eq. 5-34,
     /// default, bit for bit) or the averaged velocity of Aungier 2000 Eq. 13-58 (Kutta.hpp)
     KuttaForm kutta_form = KuttaForm::WallSpeeds;
+    /// not in v1: the TE condition (Config.hpp TeCondition).  Kutta (default): the solve above, bit for bit.
+    /// GostelowFairing (solver_mode CoupledKutta only, inviscid, stationary row, an inlet Mach number): the coupled
+    /// Kutta solve first (it centres the bracket and is reported beside), then converged fixed-exit solves at
+    /// rebuild_exit(grid, beta) and the Brent search of TeHypothesis.hpp; the reported solution is the RAW fixed-exit
+    /// solution at the accepted angle, the faired distributions are kept apart (RunResult::gostelow)
+    TeCondition te_condition = TeCondition::Kutta;
+    GostelowSettings gostelow;                       ///< the fairing and the closure (TeHypothesis.hpp defaults)
     ExitAngleStart initial_exit_angle_mode = ExitAngleStart::BladeTeAngle;
     std::optional<double> initial_exit_angle_deg;    ///< manual only
     // 7. compute
@@ -335,6 +345,32 @@ struct RunSummary
     std::optional<RotorSummary> rotor;  ///< not in v1: rotating rows only
 };
 
+struct RunResult;
+
+/// Not in v1: the Gostelow closure of a run (TeCondition::GostelowFairing).  The raw flow at the accepted angle is
+/// RunResult::solution (a plain fixed-exit solution); everything faired lives here only.
+struct GostelowSurfaceData
+{
+    std::vector<double> x_c, cp;        ///< the faired Cp = (p - p1) / q1: raw up to x0, the tangent line to x_te
+    std::vector<double> pressure;       ///< p1 + q1 Cp [Pa]
+    std::vector<double> mach;           ///< isentropic Mach of the faired pressure (TeHypothesis.hpp); empty if not formed
+};
+struct GostelowData
+{
+    GostelowSettings settings;
+    ClosureResult closure;              ///< outer history, the family, the accepted angle (or the failure)
+    std::optional<GostelowFairing> fairing;  ///< at the accepted angle
+    GostelowSurfaceData suction, pressure_side;
+    std::string faired_mach_note;       ///< why mach is empty, if it is
+    /// the coupled Kutta solve of the same case (the bracket centre; the comparison): its full result
+    std::shared_ptr<const RunResult> kutta;
+    /// the inner histories: every pass record of every fixed-exit solve, in the order of closure.family
+    std::vector<std::vector<PassRecord>> inner_records;
+    int fixed_exit_solves = 0;          ///< new solves (cache hits not counted)
+    int fixed_exit_passes = 0;          ///< their passes
+    double fixed_exit_wall_time_s = 0.0, kutta_wall_time_s = 0.0;
+};
+
 /// v1 controller.RunResult.
 struct RunResult
 {
@@ -356,6 +392,7 @@ struct RunResult
     std::string postprocess_error;      ///< why summary / surfaces are empty, if they are
     std::optional<double> chord_reynolds;  ///< rho1 W1 c / mu(T1) of the inlet state (Sutherland), if any
     std::optional<ViscousData> viscous;    ///< a viscous run: its layers and the coupling history
+    std::optional<GostelowData> gostelow;  ///< not in v1: a TeCondition::GostelowFairing run
 };
 
 /// v1 build_case: cascade, grid (admissibility checked before any solve), inlet state and the
@@ -372,6 +409,36 @@ struct RunResult
 /// `cancel` (may be null) is polled between passes: a cancelled solve ends like an unconverged one
 /// ("Cancelled: ..."), with the last completed pass reported.
 [[nodiscard]] RunResult run_case(const Case& c, RunObserver* observer = nullptr, const std::atomic<bool>* cancel = nullptr);
+
+/// Not in v1: the fixed-exit family of a case for the Gostelow closure.  solve(beta) runs the fixed-exit solve
+/// of the case at rebuild_exit(case.grid, beta) (the coupled loop's grids) through the same post-processing as
+/// run_case, and caches it by the EXACT angle (a repeated angle is not solved again; nothing is interpolated).
+class FixedExitFamily
+{
+public:
+    explicit FixedExitFamily(const Case& c, RunObserver* observer = nullptr, const std::atomic<bool>* cancel = nullptr);
+    /// The run at beta [rad]; `cached` tells whether it was solved before.
+    const RunResult& solve(double beta, bool* cached = nullptr);
+    [[nodiscard]] int solves() const noexcept { return solves_; }
+    [[nodiscard]] int passes() const noexcept { return passes_; }
+    [[nodiscard]] double wall_time_s() const noexcept { return wall_; }
+
+private:
+    const Case* case_;
+    RunObserver* observer_;
+    const std::atomic<bool>* cancel_;
+    std::map<double, RunResult> runs_;
+    int solves_ = 0, passes_ = 0;
+    double wall_ = 0.0;
+};
+
+/// Not in v1: the Gostelow closure of `c` around beta_centre [rad] with `settings`, over `family` (shared, so a
+/// sensitivity study reuses its solves).  The closure's evaluation of an angle: the family's run there, used only
+/// when converged; the fairing of its suction / pressure_side x_c and cp_static (the static pressure on the inlet
+/// reference: never the velocity).  Returns the GostelowData without the Kutta run, and the raw run at the accepted
+/// angle in `accepted` (when the closure converged).
+[[nodiscard]] GostelowData gostelow_closure_of(const Case& c, FixedExitFamily& family, double beta_centre,
+                                               const GostelowSettings& settings, RunResult* accepted = nullptr);
 
 /// v1 format_case_summary / format_inlet_state / format_grid_summary / format_run_report.
 [[nodiscard]] std::string format_case_summary(const Case& c);

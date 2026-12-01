@@ -35,6 +35,16 @@ enum class KuttaForm { WallSpeeds, Averaged };
     return f == KuttaForm::Averaged ? "averaged" : "wall_speeds";
 }
 
+/// Not in v1: the trailing-edge condition that fixes the exit angle.  "kutta" (default, bit for bit the
+/// production solve): the coupled Kutta loop of Kutta.hpp in the form KuttaForm.  "gostelow_fairing": Gostelow's
+/// rounded-TE hypothesis (TeHypothesis.hpp), equal faired static pressures in the TE plane, found over converged
+/// fixed-exit solves by a bracketed Brent search (Case.hpp run_case); the Kutta loop itself is not changed.
+enum class TeCondition { Kutta, GostelowFairing };
+[[nodiscard]] constexpr const char* te_condition_name(TeCondition c) noexcept
+{
+    return c == TeCondition::GostelowFairing ? "gostelow_fairing" : "kutta";
+}
+
 /// v1 FlowConditions: the operating point.
 struct FlowConditions
 {

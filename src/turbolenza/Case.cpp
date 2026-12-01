@@ -504,6 +504,22 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
                             "sheet with r(m) or b(m) (or sigma = r / r_LE != 1) it is refused; it runs on the planar cascade and on a "
                             "cylinder of radius r_LE");
     }
+    if (s.te_condition == TeCondition::GostelowFairing) {  // not in v1 (TeHypothesis.hpp)
+        if (s.solver_mode != SolverMode::CoupledKutta)
+            throw CaseError("the Gostelow TE condition finds the exit angle itself: solver mode 'coupled_kutta' (the Kutta "
+                            "solve centres its bracket), not 'fixed_exit'");
+        if (s.viscous)
+            throw CaseError("the Gostelow TE condition is implemented for the inviscid solve only (its boundary-layer "
+                            "coupling is not implemented)");
+        if (rotating) throw CaseError("the Gostelow TE condition is implemented for a stationary row only");
+        if (!s.inlet_mach)
+            throw CaseError("the Gostelow TE condition needs the inlet state (inlet_mach): Cp = (p - p1) / q1");
+        try {
+            validate_gostelow_settings(s.gostelow);
+        } catch (const TeHypothesisError& error) {
+            throw CaseError(error.what());
+        }
+    }
     Case c;
     c.settings = s;
     if (stream) {  // the chord, solidity and stagger of the blade in the (m, r_LE theta) plane
@@ -644,16 +660,22 @@ Case build_case(const CaseSettings& settings, const StreamSurfaceBlade& blade)
 
 // --- the timed solve -------------------------------------------------------------------------
 
-RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+namespace {
+
+// The timed solve of run_case on `grid0` (the case's grid, or for the Gostelow family rebuild_exit of it):
+// coupled (the Kutta loop) or at the grid's fixed angle; config.flow's angle is exit_angle_deg.  For the case's
+// own grid, mode and angle this is v1 run_case exactly (run_case below calls it so).
+RunResult run_on_grid(const Case& c, const std::shared_ptr<const Grid>& grid0, SolverMode mode, double exit_angle_deg,
+                      RunObserver* observer, const std::atomic<bool>* cancel)
 {
     const CaseSettings& s = c.settings;
     SolverConfig config;
     config.grid = grid_settings(s);
-    config.flow = flow_conditions(s, degrees(c.exit_angle_start), c.triangle);
+    config.flow = flow_conditions(s, exit_angle_deg, c.triangle);
     config.iteration = iteration_settings(s);
     RunResult r;
     r.case_name = s.case_name;
-    r.mode = mode_name(s.solver_mode);
+    r.mode = mode_name(mode);
     r.stop_at_sonic = s.stop_at_sonic;
     Recorder recorder(observer);
     SolveFailure failure;
@@ -670,16 +692,16 @@ RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>
     const double cpu0 = process_cpu_seconds();
     try {
         config.gas = PerfectGas(s.gamma, s.gas_constant);
-        auto grid = std::make_shared<const Grid>(c.grid);
+        const std::shared_ptr<const Grid>& grid = grid0;
         const std::optional<double> override_ = s.mass_flow_per_depth_override;
         if (!s.viscous) {
-            solution = std::make_shared<const Solution>(s.solver_mode == SolverMode::CoupledKutta
+            solution = std::make_shared<const Solution>(mode == SolverMode::CoupledKutta
                                                             ? solve_coupled(grid, config, s.chord, override_, options)
                                                             : solve_at_exit_angle(grid, config, s.chord, override_, options));
         } else {
             options.failure = nullptr;  // solve_viscous keeps its own per solve
             viscous = solve_viscous(grid, config, s.chord, override_, options, viscous_settings(s),
-                                    s.solver_mode == SolverMode::CoupledKutta);
+                                    mode == SolverMode::CoupledKutta);
             solution = viscous->solution;
             r.error = viscous->error;
             if (viscous->failed_pass) r.failed_pass = viscous->failed_pass;
@@ -784,6 +806,157 @@ RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>
     return r;
 }
 
+RunResult run_gostelow(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel);
+
+}  // namespace
+
+RunResult run_case(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+{
+    if (c.settings.te_condition == TeCondition::GostelowFairing) return run_gostelow(c, observer, cancel);
+    return run_on_grid(c, std::make_shared<const Grid>(c.grid), c.settings.solver_mode, degrees(c.exit_angle_start),
+                       observer, cancel);
+}
+
+// --- the Gostelow closure (not in v1; TeHypothesis.hpp) ---------------------------------------------------
+
+FixedExitFamily::FixedExitFamily(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+    : case_(&c), observer_(observer), cancel_(cancel)
+{
+}
+
+const RunResult& FixedExitFamily::solve(double beta, bool* cached)
+{
+    if (const auto it = runs_.find(beta); it != runs_.end()) {
+        if (cached) *cached = true;
+        return it->second;
+    }
+    if (cached) *cached = false;
+    RunResult r;
+    std::shared_ptr<const Grid> grid;
+    try {  // the coupled loop's grid at this angle: only the exit stations move (v1 rebuild_exit)
+        grid = std::make_shared<const Grid>(rebuild_exit(case_->grid, beta));
+    } catch (const std::exception& error) {
+        r.case_name = case_->settings.case_name;
+        r.mode = mode_name(SolverMode::FixedExit);
+        r.error = error_type_name(error) + ": " + error.what();
+        r.status = "failed: " + r.error.substr(0, r.error.find(':'));
+    }
+    if (grid) r = run_on_grid(*case_, grid, SolverMode::FixedExit, degrees(beta), observer_, cancel_);
+    ++solves_;
+    passes_ += r.iterations;
+    wall_ += r.runtime.wall_time_s;
+    return runs_.emplace(beta, std::move(r)).first->second;
+}
+
+GostelowData gostelow_closure_of(const Case& c, FixedExitFamily& family, double beta_centre,
+                                 const GostelowSettings& settings, RunResult* accepted)
+{
+    GostelowData d;
+    d.settings = settings;
+    const int solves0 = family.solves(), passes0 = family.passes();
+    const double wall0 = family.wall_time_s();
+    auto evaluate = [&](double beta) {
+        bool cached = false;
+        const RunResult& r = family.solve(beta, &cached);
+        ClosureEvaluation e;
+        e.beta = beta;
+        e.cached = cached;
+        e.converged = r.converged;
+        e.error = r.error;
+        e.passes = r.iterations;
+        e.wall_time_s = r.runtime.wall_time_s;
+        if (r.solution) e.kutta_residual = r.solution->kutta_residual;
+        d.inner_records.push_back(r.records);
+        if (r.converged && r.solution) {  // only a converged fixed-exit solve is faired
+            const SolutionData& sol = *r.solution;
+            if (sol.suction.cp_static.empty() || sol.pressure_side.cp_static.empty()) {
+                e.fairing_error = "no static pressure coefficient on the surfaces (" +
+                                  (r.postprocess_error.empty() ? std::string("no inlet state") : r.postprocess_error) + ")";
+            } else {
+                try {  // the static pressure on the common inlet reference, Cp = (p - p1) / q1: never the velocity
+                    e.fairing = gostelow_fairing(sol.suction.x_c, sol.suction.cp_static, sol.pressure_side.x_c,
+                                                 sol.pressure_side.cp_static, settings.fairing);
+                } catch (const TeHypothesisError& error) {
+                    e.fairing_error = error.what();
+                }
+            }
+        }
+        return e;
+    };
+    d.closure = gostelow_closure(evaluate, beta_centre, settings.closure);
+    d.fixed_exit_solves = family.solves() - solves0;
+    d.fixed_exit_passes = family.passes() - passes0;
+    d.fixed_exit_wall_time_s = family.wall_time_s() - wall0;
+    if (!d.closure.converged) return d;
+    const ClosureEvaluation& e = d.closure.family[*d.closure.accepted];
+    d.fairing = e.fairing;
+    const RunResult& raw = family.solve(e.beta);
+    const SolutionData& sol = *raw.solution;
+    const InletData& in = *sol.inlet;
+    const bool stationary = c.settings.row == RowMotion::Stationary;
+    if (!stationary) d.faired_mach_note = "a rotating row: the relative total pressure varies along the sheet; not formed";
+    auto fair = [&](const SurfaceData& raw_side, const SurfaceTangent& t) {
+        GostelowSurfaceData out;
+        const FairedSurface f = faired_surface(raw_side.x_c, raw_side.cp_static, t, settings.fairing.x_te);
+        out.x_c = f.x;
+        out.cp = f.cp;
+        for (double cp : f.cp) out.pressure.push_back(in.pressure + in.dynamic_pressure * cp);
+        if (stationary) {
+            try {  // from the faired pressure by the isentropic relation (the user's rule), never extrapolated itself
+                for (double p : out.pressure) out.mach.push_back(isentropic_mach(p, in.total_pressure, c.settings.gamma));
+            } catch (const TeHypothesisError& error) {
+                out.mach.clear();
+                d.faired_mach_note = error.what();
+            }
+        }
+        return out;
+    };
+    d.suction = fair(sol.suction, d.fairing->ss);
+    d.pressure_side = fair(sol.pressure_side, d.fairing->ps);
+    if (accepted) *accepted = raw;
+    return d;
+}
+
+namespace {
+
+RunResult run_gostelow(const Case& c, RunObserver* observer, const std::atomic<bool>* cancel)
+{
+    // 1 the production coupled Kutta solve (unchanged): the bracket centre, and the comparison
+    auto kutta = std::make_shared<RunResult>(run_on_grid(c, std::make_shared<const Grid>(c.grid), SolverMode::CoupledKutta,
+                                                         degrees(c.exit_angle_start), observer, cancel));
+    RunResult out;
+    GostelowData d;
+    d.settings = c.settings.gostelow;
+    if (kutta->converged && kutta->solution) {
+        // 2 converged fixed-exit solves and the bracketed Brent search
+        FixedExitFamily family(c, observer, cancel);
+        RunResult accepted;
+        d = gostelow_closure_of(c, family, kutta->solution->exit_angle, c.settings.gostelow, &accepted);
+        if (d.closure.converged) out = std::move(accepted);
+    } else {
+        d.closure.error = "Gostelow closure failed: the coupled Kutta solve that centres the bracket did not converge (" +
+                          kutta->error + "); no other centre is substituted";
+    }
+    d.kutta_wall_time_s = kutta->runtime.wall_time_s;
+    d.kutta = kutta;
+    out.case_name = c.settings.case_name;
+    out.mode = te_condition_name(TeCondition::GostelowFairing);
+    out.stop_at_sonic = c.settings.stop_at_sonic;
+    if (!d.closure.converged) {  // reported as a failure, with no solution standing in for the closure's
+        out.converged = false;
+        out.error = d.closure.error;
+        out.status = "failed: GostelowClosure";
+    }
+    out.runtime.wall_time_s = d.kutta_wall_time_s + d.fixed_exit_wall_time_s;
+    out.runtime.threads = c.settings.threads;
+    out.runtime.linear_solver = linear_solver_name(c.settings.linear_solver);
+    out.runtime.logical_cpus_available = static_cast<int>(std::thread::hardware_concurrency());
+    out.gostelow = std::move(d);
+    return out;
+}
+
+}  // namespace
+
 // --- console text -----------------------------------------------------------------------------
 
 std::string format_record(const PassRecord& r)
@@ -861,6 +1034,23 @@ std::string format_case_summary(const Case& c)
     row("Kutta form", kutta_form_name(s.kutta_form), tag(s.kutta_form == KuttaForm::WallSpeeds),
         s.kutta_form == KuttaForm::WallSpeeds ? "W_SS = W_PS (Aungier 2003 Eq. 5-34)"
                                               : "averaged W~ (Aungier 2000 Eq. 13-58), not in v1");
+    if (s.te_condition == TeCondition::GostelowFairing) {  // not in v1: shown only when chosen
+        const FairingSettings& f = s.gostelow.fairing;
+        const ClosureSettings& cl = s.gostelow.closure;
+        row("TE condition", te_condition_name(s.te_condition), "[ours]",
+            "Gostelow fairing (ARC CP 872 Sec. 5): equal faired static pressures in the TE plane");
+        row("fairing start x0", py_repr(f.x0), "", "Gostelow's 85 % chord");
+        row("tangent method", tangent_method_name(f.method), "",
+            f.method == TangentMethod::LocalQuadratic ? "LS quadratic over [x0 - h, x0 + h], value and slope at x0"
+                                                      : "LS line over [x0, line_end]: sensitivity only, not Gostelow's");
+        row("window", f.method == TangentMethod::LocalQuadratic ? std::format("h = {}", py_repr(f.half_width))
+                                                               : std::format("line_end = {}", py_repr(f.line_end)));
+        row("TE plane x_te", py_repr(f.x_te), "", "x/c of the geometric LE-to-TE-point chord");
+        row("closure tolerances", std::format("{} deg bracket and |R_G| < {}", py_repr(cl.angle_tolerance_deg),
+                                              py_repr(cl.residual_tolerance)));
+        row("bracket", std::format("Kutta angle +- {} deg, widened to +- {} deg", py_repr(cl.bracket_step_deg),
+                                   py_repr(cl.bracket_max_deg)));
+    }
     row("initial exit-angle mode", s.initial_exit_angle_mode == ExitAngleStart::BladeTeAngle ? "blade_te_angle" : "manual");
     row("initial exit angle [deg]", opt_repr(s.initial_exit_angle_deg));
     const auto [angle, source] = exit_angle_of(s, degrees(c.cascade.kappa_te));
@@ -1102,6 +1292,46 @@ std::string format_run_report(const RunResult& r)
         rows.emplace_back("Theta, Delta*", std::format("{:.5f}, {:.5f}", v.loss_Theta, v.loss_Delta_star));
         block("Boundary layer (Aungier 2003 Sec. 5.6)", rows);
     }
+    if (r.gostelow) {  // not in v1
+        const GostelowData& g = *r.gostelow;
+        const ClosureResult& cl = g.closure;
+        std::vector<std::pair<std::string, std::string>> rows;
+        rows.emplace_back("closure", cl.converged ? "converged" : "FAILED: " + cl.error);
+        if (g.kutta && g.kutta->solution)
+            rows.emplace_back("Kutta beta_out (centre)", std::format("{:.6f} deg ({} passes)", degrees(g.kutta->solution->exit_angle),
+                                                                     g.kutta->iterations));
+        if (cl.converged) {
+            rows.emplace_back("Gostelow beta_out", std::format("{:.6f} deg", degrees(cl.beta)));
+            rows.emplace_back("R_G at beta_out", std::format("{:+.3e} (tolerance {:g})", cl.residual,
+                                                             g.settings.closure.residual_tolerance));
+            rows.emplace_back("root bracket", std::format("[{:.6f}, {:.6f}] deg, width {:.2e} deg (tolerance {:g})",
+                                                          degrees(cl.bracket_lo), degrees(cl.bracket_hi), cl.bracket_width_deg,
+                                                          g.settings.closure.angle_tolerance_deg));
+        }
+        if (g.fairing) {
+            const GostelowFairing& f = *g.fairing;
+            for (const auto& [name, t] : {std::pair<const char*, const SurfaceTangent*>{"SS", &f.ss}, {"PS", &f.ps}})
+                rows.emplace_back(std::format("{} C, D at x0 = {:g}", name, t->x0),
+                                  std::format("{:.5f}, {:+.5f} ({} nodes {:.4f}..{:.4f}, rms {:.1e}, cond {:.1f})", t->value,
+                                              t->slope, t->n_nodes, t->node_min, t->node_max, t->rms_residual, t->condition));
+            rows.emplace_back("faired Cp in the TE plane", std::format("SS {:.5f}, PS {:.5f} at x/c = {:g}", f.L_ss_te,
+                                                                       f.L_ps_te, f.settings.x_te));
+            rows.emplace_back("crossing x_int (diagnostic)",
+                              f.parallel ? std::string("lines parallel: not formed")
+                                         : std::format("{:.5f}{}", f.x_int, f.x_int_ill_conditioned ? " (ill-conditioned)" : ""));
+        }
+        rows.emplace_back("fixed-exit solves", std::format("{} ({} passes, {:.2f} s); Kutta solve {:.2f} s", g.fixed_exit_solves,
+                                                           g.fixed_exit_passes, g.fixed_exit_wall_time_s, g.kutta_wall_time_s));
+        block("Gostelow TE condition (ARC CP 872 Sec. 5; the faired lines are not the flow field)", rows);
+        std::vector<std::pair<std::string, std::string>> fam;
+        for (const ClosureEvaluation& e : cl.family)
+            fam.emplace_back(std::format("beta_out {:.6f} deg", degrees(e.beta)),
+                             !e.converged ? "NOT CONVERGED: " + e.error
+                             : !e.fairing ? "fit refused: " + e.fairing_error
+                                          : std::format("R_G {:+.4e}, x_int {:.4f}, R_K {:+.3e} m/s, {} passes{}", e.fairing->residual,
+                                                        e.fairing->x_int, e.kutta_residual, e.passes, e.cached ? " (cached)" : ""));
+        block("Gostelow family (in the order solved)", fam);
+    }
     const RuntimeStats& rt = r.runtime;
     block("Runtime", {{"solver wall time", std::format("{:.3f} s", rt.wall_time_s)},
                       {"process CPU time", std::format("{:.3f} s", rt.process_cpu_time_s)},
@@ -1219,6 +1449,11 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
         files.emplace_back("bl_pressure.csv");
     }
     if (r.viscous) files.emplace_back("bl_history.csv");
+    if (r.gostelow) {  // not in v1
+        files.emplace_back("gostelow_family.csv");
+        files.emplace_back("gostelow_inner_history.csv");
+        if (r.gostelow->fairing) files.emplace_back("gostelow_faired.csv");
+    }
     files.emplace_back("run_summary.json");
     if (!overwrite)
         for (const std::string& f : files)
@@ -1581,6 +1816,106 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
                                              {"total_temperature_ratio", num(o.total_temperature_ratio)},
                                              {"euler_work_j_kg", num(o.euler_work)},
                                              {"total_enthalpy_rise_j_kg", num(o.total_enthalpy_rise)}};
+    }
+    if (r.gostelow) {  // not in v1: the closure, kept apart from the raw flow's files
+        const GostelowData& gd = *r.gostelow;
+        const ClosureResult& cl = gd.closure;
+        {
+            std::ofstream out = open("gostelow_family.csv");
+            out << csv_line({"order", "beta_out_deg", "converged", "passes", "cached", "R_G", "x_int", "parallel",
+                             "x_int_ill_conditioned", "C_ss", "D_ss", "C_ps", "D_ps", "n_ss", "n_ps", "rms_ss", "rms_ps",
+                             "cond_ss", "cond_ps", "kutta_residual_m_s", "error"});
+            for (std::size_t k = 0; k < cl.family.size(); ++k) {
+                const ClosureEvaluation& e = cl.family[k];
+                std::vector<std::string> row{std::to_string(k), py_repr(degrees(e.beta)), e.converged ? "1" : "0",
+                                             std::to_string(e.passes), e.cached ? "1" : "0"};
+                if (e.fairing) {
+                    const GostelowFairing& f = *e.fairing;
+                    for (double v : {f.residual, f.x_int}) row.push_back(py_repr(v));
+                    row.push_back(f.parallel ? "1" : "0");
+                    row.push_back(f.x_int_ill_conditioned ? "1" : "0");
+                    for (double v : {f.ss.value, f.ss.slope, f.ps.value, f.ps.slope}) row.push_back(py_repr(v));
+                    row.push_back(std::to_string(f.ss.n_nodes));
+                    row.push_back(std::to_string(f.ps.n_nodes));
+                    for (double v : {f.ss.rms_residual, f.ps.rms_residual, f.ss.condition, f.ps.condition}) row.push_back(py_repr(v));
+                } else {
+                    for (int n = 0; n < 15; ++n) row.emplace_back("");
+                }
+                row.push_back(py_repr(e.kutta_residual));
+                row.push_back(e.converged ? e.fairing_error : e.error);
+                out << csv_line(row);
+            }
+        }
+        {
+            std::ofstream out = open("gostelow_inner_history.csv");
+            out << csv_line({"order", "beta_out_deg", "pass", "final", "density_change", "velocity_change", "mach_max"});
+            for (std::size_t k = 0; k < gd.inner_records.size() && k < cl.family.size(); ++k)
+                for (const PassRecord& p : gd.inner_records[k])
+                    out << csv_line({std::to_string(k), py_repr(degrees(cl.family[k].beta)), std::to_string(p.index),
+                                     p.final ? "1" : "0", py_repr(p.density_change), py_repr(p.velocity_change),
+                                     py_repr(p.mach_max)});
+        }
+        if (gd.fairing) {
+            std::ofstream out = open("gostelow_faired.csv");
+            out << csv_line({"surface", "x_c", "faired_cp", "faired_pressure", "faired_mach"});
+            for (const auto& [name, f] : {std::pair<const char*, const GostelowSurfaceData*>{"suction", &gd.suction},
+                                          std::pair<const char*, const GostelowSurfaceData*>{"pressure", &gd.pressure_side}})
+                for (std::size_t k = 0; k < f->x_c.size(); ++k)
+                    out << csv_line({name, py_repr(f->x_c[k]), py_repr(f->cp[k]), py_repr(f->pressure[k]),
+                                     f->mach.empty() ? "" : py_repr(f->mach[k])});
+        }
+        const FairingSettings& fs = gd.settings.fairing;
+        const ClosureSettings& cs = gd.settings.closure;
+        data["inputs"]["te_condition"] = te_condition_name(TeCondition::GostelowFairing);
+        data["inputs"]["gostelow"] = {{"x0", num(fs.x0)},
+                                      {"tangent_method", tangent_method_name(fs.method)},
+                                      {"half_width", num(fs.half_width)},
+                                      {"line_end", num(fs.line_end)},
+                                      {"x_te", num(fs.x_te)},
+                                      {"max_condition", num(fs.max_condition)},
+                                      {"angle_tolerance_deg", num(cs.angle_tolerance_deg)},
+                                      {"residual_tolerance", num(cs.residual_tolerance)},
+                                      {"bracket_step_deg", num(cs.bracket_step_deg)},
+                                      {"bracket_max_deg", num(cs.bracket_max_deg)},
+                                      {"max_evaluations", cs.max_evaluations}};
+        json gj = {{"converged", cl.converged},
+                   {"error", cl.error},
+                   {"beta_out_deg", num(degrees(cl.beta))},
+                   {"residual", num(cl.residual)},
+                   {"bracket_deg", {num(degrees(cl.bracket_lo)), num(degrees(cl.bracket_hi))}},
+                   {"bracket_width_deg", num(cl.bracket_width_deg)},
+                   {"last_step_deg", num(cl.last_step_deg)},
+                   {"fixed_exit_solves", gd.fixed_exit_solves},
+                   {"fixed_exit_passes", gd.fixed_exit_passes},
+                   {"fixed_exit_wall_time_s", num(gd.fixed_exit_wall_time_s)},
+                   {"kutta_wall_time_s", num(gd.kutta_wall_time_s)}};
+        if (gd.kutta) {
+            gj["kutta_converged"] = gd.kutta->converged;
+            gj["kutta_beta_out_deg"] = gd.kutta->solution ? num(degrees(gd.kutta->solution->exit_angle)) : json(nullptr);
+            gj["kutta_passes"] = gd.kutta->iterations;
+        }
+        if (gd.fairing) {
+            const GostelowFairing& f = *gd.fairing;
+            auto side = [&](const SurfaceTangent& t) {
+                return json{{"C", num(t.value)},           {"D", num(t.slope)},          {"n_nodes", t.n_nodes},
+                            {"node_min", num(t.node_min)}, {"node_max", num(t.node_max)}, {"max_gap", num(t.max_gap)},
+                            {"rms_residual", num(t.rms_residual)}, {"max_residual", num(t.max_residual)},
+                            {"condition", num(t.condition)}};
+            };
+            gj["suction"] = side(f.ss);
+            gj["pressure"] = side(f.ps);
+            gj["L_ss_te"] = num(f.L_ss_te);
+            gj["L_ps_te"] = num(f.L_ps_te);
+            gj["x_int"] = num(f.x_int);
+            gj["parallel"] = f.parallel;
+            gj["x_int_ill_conditioned"] = f.x_int_ill_conditioned;
+        }
+        json hist = json::array();
+        for (const ClosureStep& h : cl.history)
+            hist.push_back({{"stage", h.stage}, {"beta_out_deg", num(degrees(h.beta))}, {"residual", num(h.residual)},
+                            {"lo_deg", num(degrees(h.lo))}, {"hi_deg", num(degrees(h.hi))}});
+        gj["outer_history"] = hist;
+        data["gostelow"] = gj;
     }
     json listed = json::array();
     for (const std::string& f : files) listed.push_back(f);

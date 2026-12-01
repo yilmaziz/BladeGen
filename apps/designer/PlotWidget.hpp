@@ -56,6 +56,13 @@ struct Fill
     QColor color;
 };
 
+/// One line of the info box (drawn inside the plot, top left; e.g. a readout of derived values).
+struct InfoLine
+{
+    QString text;
+    QColor color = Qt::black;
+};
+
 struct Badge
 {
     QString text;
@@ -75,6 +82,9 @@ public:
     void setFills(QVector<Fill> f) { fills_ = std::move(f); }
     void setColorBar(bool on, double lo = 0, double hi = 1, const QString& label = {}, std::function<QColor(double)> map = {});
     void setBadge(const Badge& b) { badge_ = b; }
+    /// The info box's lines (empty: no box).
+    void setInfo(QVector<InfoLine> lines) { info_ = std::move(lines); }
+    [[nodiscard]] const QVector<InfoLine>& info() const { return info_; }  ///< for the self-tests
     /// While a handle is being dragged it keeps the cursor position (results arrive later).
     void setHandles(QVector<DragHandle> h);
     /// Repaint with the new data; the view is refitted when `refit` or when the data
@@ -128,6 +138,7 @@ private:
     QVector<DragHandle> handles_;
     int drag_handle_ = -1;  // index into handles_ while dragging one
     Badge badge_;
+    QVector<InfoLine> info_;
     bool colorbar_ = false;
     double cb_lo_ = 0, cb_hi_ = 1;
     QString cb_label_;

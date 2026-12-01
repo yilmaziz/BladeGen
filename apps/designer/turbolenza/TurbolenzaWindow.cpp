@@ -351,6 +351,8 @@ void TurbolenzaWindow::startRun()
     records_.clear();
     result_.reset();
     run_case_.reset();
+    redrawContours();  // the open post-processing windows drop the previous run's readout
+    redrawLoading();
     log_->clear();
     if (res_win_ && res_win_->isVisible()) res_win_->close();  // the plot comes back to the Run page
     ch_ = std::make_unique<Channel>();
@@ -848,6 +850,7 @@ void TurbolenzaWindow::redrawContours()
     if (!contour_plot_) return;
     if (!result_ || !result_->solution) {
         contour_plot_->setBadge({"no solution yet: run a case", 1});
+        contour_plot_->setInfo({});  // no readout without the solution it belongs to
         contour_plot_->update();
         return;
     }
@@ -858,8 +861,10 @@ void TurbolenzaWindow::redrawContours()
                               .arg(r.solution->exit_angle * kDeg, 0, 'f', 3)
                               .arg(r.converged ? "" : "  [NOT CONVERGED]");
     contour_bl_->setEnabled(r.viscous.has_value());
+    // the readout and the stagnation markers come from the same RunResult as the drawn solution (never cached)
     Tl::drawContours(contour_plot_, *r.solution, mach ? Tl::ContourField::Mach : Tl::ContourField::Pressure, bands_->value(),
-                     isolines_->isChecked(), title, r.viscous && contour_bl_->isChecked() ? &*r.viscous : nullptr);
+                     isolines_->isChecked(), title, r.viscous && contour_bl_->isChecked() ? &*r.viscous : nullptr,
+                     r.summary ? &*r.summary : nullptr);
     contour_plot_->setBadge({});
 }
 
@@ -926,6 +931,7 @@ void TurbolenzaWindow::redrawLoading()
     ov.dunavant1955 = loading_dunavant_->isChecked();
     ov.aungier_fig5_6 = loading_fig56_->isChecked();
     ov.aungier_fig5_7 = loading_fig57_->isChecked();
+    ov.summary = r.summary ? &*r.summary : nullptr;
     Tl::drawLoading(loading_plot_, *r.solution, q == 0 ? Tl::LoadingQuantity::Mach : q == 1 ? Tl::LoadingQuantity::Pressure : Tl::LoadingQuantity::DunavantS,
                     title, ov);
     loading_dunavant_->setEnabled(q != 1);
@@ -1108,6 +1114,34 @@ void TurbolenzaWindow::saveDialog()
 
 // ── self-test ────────────────────────────────────────────────────────────────
 
+const char* TurbolenzaWindow::readoutMismatch()
+{
+    // the contour plot's readout and the markers are those of the current result (redrawn from it now)
+    if (!result_ || !result_->summary) return "the run has no summary for the indicator readout";
+    showContours();
+    showLoading();
+    QApplication::processEvents();
+    const T::RunSummary& s = *result_->summary;
+    const QVector<InfoLine> want = Tl::indicatorReadout(s);
+    const QVector<InfoLine>& have = contour_plot_->info();
+    if (have.size() != want.size()) return "the contour readout does not have the summary's lines";
+    for (int k = 0; k < have.size(); ++k)
+        if (have[k].text != want[k].text || have[k].color != want[k].color) return "the contour readout is not the summary's";
+    if (s.diffusion && !have[0].text.contains(QString::number(s.diffusion->D_eq, 'f', 3)))
+        return "the contour readout does not show D_eq of this run";
+    auto has = [](const PlotWidget* w, const QString& name) {
+        for (const auto& x : w->series())
+            if (x.name.startsWith(name) && !x.pts.isEmpty()) return true;
+        return false;
+    };
+    if (s.stagnation && (!has(contour_plot_, Tl::kStagnationLegend) || !has(loading_plot_, Tl::kStagnationLegend)))
+        return "the stagnation point is not marked on the contours and the loading";
+    if (s.rear && !has(contour_plot_, Tl::kRearLegend)) return "the Kutta station is not marked on the contours";
+    std::printf("turbolenza self-test: readout %s | %s\n", qPrintable(have[0].text),
+                have.size() > 4 ? qPrintable(have[4].text) : "");
+    return nullptr;
+}
+
 int TurbolenzaWindow::selfTest(const QString& dir, int passes)
 {
     QDir().mkpath(dir);
@@ -1230,6 +1264,7 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
         if (bl_off != 0 || bl_on != (result_->viscous ? 3 * 2 * 2 * stations : 0))
             return fail("the boundary layer on the contours is not delta* and delta at every blade station of both walls", 50);
     }
+    if (const char* why = readoutMismatch()) return fail(why, 61);
     QStringList files;
     try {
         files = saveResults(dir, true);
@@ -1416,6 +1451,7 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     std::printf("turbolenza self-test: H-grid run, %zu passes (%s), %d exit rebuilds\n", records_.size(),
                 result_->converged ? "converged" : result_->error.c_str(), result_->hgrid->mesh_rebuilds);
     grab().save(dir + "/tl_run_hgrid.png");
+    if (const char* why = readoutMismatch()) return fail(why, 62);
     {
         const QString hdir = QDir(dir).filePath("hgrid");
         QDir().mkpath(hdir);

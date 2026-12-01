@@ -342,8 +342,46 @@ ContourGeometry contourGeometry(const T::Field& x, const T::Field& y, const T::F
     return out;
 }
 
+QVector<InfoLine> indicatorReadout(const T::RunSummary& s)
+{
+    const QColor ok(0, 120, 0), bad(200, 0, 0);
+    QVector<InfoLine> out;
+    if (s.diffusion) {
+        const T::DiffusionIndicators& d = *s.diffusion;
+        auto row = [&](const QString& name, double v, bool exceeded, const QString& guide) {
+            out << InfoLine{QString("%1 = %2   %3   (separation guideline %4)")
+                                .arg(name)
+                                .arg(v, 0, 'f', 3)
+                                .arg(exceeded ? "EXCEEDED" : "OK")
+                                .arg(guide),
+                            exceeded ? bad : ok};
+        };
+        row("D_eq = W_max / W2", d.D_eq, d.D_eq_exceeded, QString("> %1").arg(T::kEquivalentDiffusionLimit));
+        row("de Haller W2 / W1", d.de_haller, d.de_haller_exceeded, QString("< %1").arg(T::kDeHallerLimit));
+        row("diffusion factor DF", d.DF, d.DF_exceeded, QString("> %1").arg(T::kDiffusionFactorLimit));
+        out << InfoLine{QString("of: %1;  sigma %2").arg(QString::fromStdString(d.basis)).arg(d.solidity, 0, 'f', 5), Qt::black};
+    } else {
+        out << InfoLine{"diffusion indicators not available: " + QString::fromStdString(s.diffusion_note), Qt::black};
+    }
+    if (s.stagnation) {
+        const T::StagnationPoint& p = *s.stagnation;
+        out << InfoLine{QString("LE stagnation: %1, s = %2 c from the LE point (x/c %3, y/c %4); uncertainty %5 c")
+                            .arg(p.side_resolved ? (p.surface == T::Surface::Suction ? "suction side" : "pressure side")
+                                                 : (p.surface == T::Surface::Suction ? "suction side (side NOT resolved)"
+                                                                                     : "pressure side (side NOT resolved)"))
+                            .arg(p.arc_from_le, 0, 'f', 4)
+                            .arg(p.x_c, 0, 'f', 4)
+                            .arg(p.y_c, 0, 'f', 4)
+                            .arg(p.uncertainty, 0, 'e', 1),
+                        Qt::black};
+    } else {
+        out << InfoLine{"LE stagnation point not available: " + QString::fromStdString(s.stagnation_note), Qt::black};
+    }
+    return out;
+}
+
 void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int bands, bool isolines, const QString& title,
-                  const T::ViscousData* layers)
+                  const T::ViscousData* layers, const T::RunSummary* summary)
 {
     const T::Field& v = f == ContourField::Mach ? s.mach : s.pressure;
     const auto& g = s.grid;
@@ -416,11 +454,34 @@ void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int b
             }
         }
     }
+    bool legend = false;
+    if (summary) {  // not in v1: the stagnation point on every blade copy, the Kutta station's two wall nodes
+        if (summary->stagnation) {
+            QVector<QPointF> pts;
+            for (int k = -1; k <= 1; ++k) pts << QPointF(summary->stagnation->point.m, summary->stagnation->point.y + k * pitch);
+            Series m = line(kStagnationLegend, pts, QColor(255, 0, 255), 1.6, Qt::NoPen);
+            m.markers = true;
+            m.marker_size = 6;
+            m.marker_shape = 'o';
+            series << m;
+            legend = true;
+        }
+        if (summary->rear) {
+            Series m = line(kRearLegend, {QPointF(summary->rear->ss.m, summary->rear->ss.y), QPointF(summary->rear->ps.m, summary->rear->ps.y)},
+                            QColor(0, 0, 0), 1.4, Qt::NoPen);
+            m.markers = true;
+            m.marker_size = 5;
+            m.marker_shape = 's';
+            series << m;
+            legend = true;
+        }
+    }
     const QString label = f == ContourField::Mach ? "relative Mach number" : "static pressure [Pa]";
     w->setTitle(title);
     w->setLabels("m / c (axial)", "y / c (tangential)");
     w->proportional = true;
-    w->showLegend = false;
+    w->showLegend = legend;
+    w->setInfo(summary ? indicatorReadout(*summary) : QVector<InfoLine>{});
     w->setFills(fills);
     w->setMarkers(marks);
     w->setSeries(series);
@@ -538,6 +599,35 @@ void drawLoading(PlotWidget* w, const T::SolutionData& s, LoadingQuantity q, con
                 if (std::isfinite(y))
                     marks << PointMarker{QPointF(xc, y), c, 'x', xc == turbulent ? "separation (BL)" : "laminar separation (BL)", 7.0, 2.0};
             }
+        }
+    }
+    if (o.summary) {  // not in v1: the LE stagnation point (its stagnation value) and the Kutta station's wall nodes
+        const T::RunSummary& sum = *o.summary;
+        const double stag = q == LoadingQuantity::Pressure ? (s.inlet ? s.inlet->total_pressure : kNaN) : 0.0;
+        if (sum.stagnation && std::isfinite(stag)) {
+            Series m = line(kStagnationLegend + QString(" (%1, x/c %2)")
+                                                    .arg(sum.stagnation->surface == T::Surface::Suction ? "SS" : "PS")
+                                                    .arg(sum.stagnation->x_c, 0, 'f', 4),
+                            {QPointF(sum.stagnation->x_c, stag)}, QColor(255, 0, 255), 1.6, Qt::NoPen);
+            m.markers = true;
+            m.marker_size = 6;
+            m.marker_shape = 'o';
+            series << m;
+        }
+        if (sum.rear) {
+            auto at = [&](const T::SurfaceData& d, double xc) {
+                const auto& val = q == LoadingQuantity::Mach ? d.mach : q == LoadingQuantity::Pressure ? d.pressure : d.dunavant_S;
+                std::size_t best = 0;
+                for (std::size_t k = 1; k < d.x_c.size() && k < val.size(); ++k)
+                    if (std::abs(d.x_c[k] - xc) < std::abs(d.x_c[best] - xc)) best = k;
+                return best < val.size() ? QPointF(d.x_c[best], val[best]) : QPointF(kNaN, kNaN);
+            };
+            Series m = line(kRearLegend, {at(s.suction, sum.rear->x_c_ss), at(s.pressure_side, sum.rear->x_c_ps)}, Qt::black, 1.4,
+                            Qt::NoPen);
+            m.markers = true;
+            m.marker_size = 5;
+            m.marker_shape = 's';
+            series << m;
         }
     }
     if (q == LoadingQuantity::Mach) series << line("M = 1", {QPointF(0.0, 1.0), QPointF(1.0, 1.0)}, QColor(85, 85, 85), 0.9, Qt::DashLine);

@@ -189,6 +189,8 @@ private:
     [[nodiscard]] bool referenceCase() const;  ///< the case of Aungier's Fig. 5-15 (beta1 45, M1 0.65, sigma 1, stagger 33)
     void saveDialog();
     void redrawContours();
+    /// self-test: why the contour readout / the markers are not those of result_ (null: they are)
+    const char* readoutMismatch();
     void redrawLoading();
     void updateRunButtons();   ///< a normal run and a mesh study exclude each other
 

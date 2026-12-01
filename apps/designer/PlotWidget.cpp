@@ -467,6 +467,20 @@ void PlotWidget::paintEvent(QPaintEvent*)
             }
         }
     }
+    // info box (top left, inside the plot): one coloured line each
+    if (!info_.isEmpty()) {
+        int w = 0;
+        for (const auto& l : info_) w = std::max(w, fm.horizontalAdvance(l.text));
+        const int lh = fm.height();
+        const QRect box(r.left() + 6, r.top() + 6, w + 12, lh * static_cast<int>(info_.size()) + 8);
+        p.setPen(QPen(QColor(150, 150, 150), 0));
+        p.setBrush(QColor(255, 255, 255, 235));
+        p.drawRect(box);
+        for (int i = 0; i < info_.size(); ++i) {
+            p.setPen(info_[i].color);
+            p.drawText(box.left() + 6, box.top() + 4 + lh * i + fm.ascent(), info_[i].text);
+        }
+    }
     // status strip (above the plot, never over the data or the legend)
     if (showBadge && !badge_.text.isEmpty()) {
         const QColor bg = badge_.severity == 2 ? QColor(255, 220, 220) : badge_.severity == 1 ? QColor(255, 242, 214) : QColor(222, 245, 222);

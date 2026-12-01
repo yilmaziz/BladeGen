@@ -55,8 +55,15 @@ enum class ContourField { Pressure, Mach };
 /// bands: number of colour bands; isolines: thin lines at the band edges.
 /// layers: the boundary layer drawn on the blades (delta* solid, delta dashed, normal to the wall, and the separation
 /// points x); null: none.  The wake is not drawn.
+/// summary (not in v1): the run's summary of THIS solution: the diffusion indicators as a readout box (each with its
+/// guideline, OK / EXCEEDED in text and colour), the LE stagnation point and the Kutta (rear) station as markers with
+/// legend entries; null: none.
 void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int bands, bool isolines, const QString& title,
-                  const T::ViscousData* layers = nullptr);
+                  const T::ViscousData* layers = nullptr, const T::RunSummary* summary = nullptr);
+/// The readout box's lines of a summary (exposed for the self-test).
+[[nodiscard]] QVector<InfoLine> indicatorReadout(const T::RunSummary& s);
+inline const QString kStagnationLegend = "LE stagnation point";
+inline const QString kRearLegend = "Kutta station (rear stagnation, by construction)";
 
 enum class LoadingQuantity { Mach, Pressure, DunavantS };
 /// Optional overlays of the blade-loading plot.
@@ -67,6 +74,9 @@ struct LoadingOverlays
     bool dunavant1955 = false;                 ///< Dunavant's (1955) measured points, black (o SS, ^ PS); Mach and S
     bool aungier_fig5_6 = false;               ///< Aungier (2003) Fig. 5-6 potential flow (M_in 0.65) + its separation; Mach
     bool aungier_fig5_7 = false;               ///< Aungier (2003) Fig. 5-7 potential flow (M_in 0.757); Mach
+    /// not in v1: the run's summary of THIS solution: the LE stagnation point at its x/c and stagnation value (M = 0,
+    /// p = the inlet total pressure, S = 0) and the Kutta station's wall nodes, with legend entries
+    const T::RunSummary* summary = nullptr;
 };
 void drawLoading(PlotWidget* w, const T::SolutionData& s, LoadingQuantity q, const QString& title, const LoadingOverlays& o = {});
 

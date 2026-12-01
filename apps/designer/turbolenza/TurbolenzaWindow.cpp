@@ -317,6 +317,7 @@ void TurbolenzaWindow::layerTaken()
     cascade_.reset();
     mesh_case_.reset();
     refreshProfile();
+    schedulePreview();
 }
 
 const T::BladeSection* TurbolenzaWindow::section()
@@ -1350,6 +1351,50 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
                 mesh_case_->hgrid->kutta_x_c_upper);
     QApplication::processEvents();
     stack_->widget(kMesh)->grab().save(dir + "/tl_mesh_hgrid.png");
+    {
+        // 7b. not in v1: the H-grid's live preview (schedulePreview).  Three quick changes of x_K inside the 250 ms
+        // debounce give exactly one build and no solve; a refused value (x_F above x_K) gives one build that keeps the
+        // last valid mesh and shows the refusal; a programmatic update (setHGridControls) gives none.
+        auto settle = [&] {
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 400 || previewBusy()) {
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (t.elapsed() > 120000) return false;
+            }
+            return true;
+        };
+        if (!settle()) return fail("the H-grid preview did not settle", 57);
+        const int b0 = meshBuilds();
+        const double kx0 = hg_kx_->value();
+        for (const double x : {kx0 - 0.002, kx0 - 0.004, kx0 - 0.006}) {
+            hg_kx_->setValue(x);  // as the user's spin box steps do
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        if (!settle()) return fail("the H-grid preview did not settle", 57);
+        const bool one = meshBuilds() == b0 + 1;
+        const bool current = mesh_case_ && mesh_case_->hgrid && mesh_case_->settings.hgrid.kutta_x == hg_kx_->value() &&
+                             mesh_error_->text().isEmpty();
+        std::printf("turbolenza self-test: H-grid live preview: 3 changes -> %d build(s), x_K %.4f shown, solve %s\n",
+                    meshBuilds() - b0, current ? mesh_case_->settings.hgrid.kutta_x : -1.0, running() ? "RUNNING" : "none");
+        if (!one || !current || running()) return fail("the H-grid live preview did not build exactly once (or started a solve)", 58);
+        const int b1 = meshBuilds();
+        const double fx0 = hg_fx_->value();
+        hg_fx_->setValue(0.995);  // above x_K: refused
+        if (!settle()) return fail("the H-grid preview did not settle", 57);
+        const bool kept = mesh_case_ && mesh_case_->hgrid && mesh_case_->settings.hgrid.first_x == fx0 &&
+                          mesh_error_->text().contains("out of order");
+        std::printf("turbolenza self-test: H-grid refused value: %d build(s), last mesh kept %s, message \"%s\"\n",
+                    meshBuilds() - b1, kept ? "yes" : "NO", qPrintable(mesh_error_->text().left(120)));
+        if (meshBuilds() != b1 + 1 || !kept || running()) return fail("a refused H-grid value did not keep the last mesh", 59);
+        const int b2 = meshBuilds();
+        T::HGridSettings defaults;
+        setHGridControls(defaults);  // programmatic: no preview
+        if (!settle()) return fail("the H-grid preview did not settle", 57);
+        std::printf("turbolenza self-test: H-grid programmatic update: %d build(s)\n", meshBuilds() - b2);
+        if (meshBuilds() != b2) return fail("a programmatic update of the H-grid controls started a build", 60);
+        if (!generateMesh(true)) return fail(("the H-grid mesh failed: " + mesh_error_->text().toStdString()).c_str(), 51);
+    }
     showPage(kSolver);
     max_rho_->setValue(passes);
     max_k_->setValue(passes);

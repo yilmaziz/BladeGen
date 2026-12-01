@@ -6,6 +6,7 @@
 
 #include "turbolenza/Cascade.hpp"
 #include "turbolenza/Grid.hpp"
+#include "turbolenza/HGridMesh.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -290,6 +291,7 @@ void TurbolenzaWindow::bladeChanged()
     updateBladeEnabled();
     profile_timer_->start();
     cascade_timer_->start();
+    schedulePreview();  // the H-grid's preview and station readouts follow the section
 }
 
 void TurbolenzaWindow::refreshProfile()
@@ -482,6 +484,7 @@ QWidget* TurbolenzaWindow::cascadePage()
         cascade_.reset();
         mesh_case_.reset();
         cascade_timer_->start();
+        schedulePreview();  // the H-grid's preview follows the cascade and the inlet angle
     };
     for (auto* s : {chord_, solidity_, stagger_, beta1_, mach1_, mdot_, pt_, tt_, gamma_, gas_r_, omega_, rpm_, alpha1_, mach_abs_})
         connect(s, &QDoubleSpinBox::valueChanged, this, stale);
@@ -730,7 +733,7 @@ QWidget* TurbolenzaWindow::meshPage()
                       "last blade stations lie inside the passage, one node on each surface (Fig. 5-5). A standard "
                       "level is chosen from the geometry; an explicit n_passage must be admissible. The ENIGMAgrid "
                       "H-grid family (not Aungier's) is solved by the general solver, its Kutta condition at the fixed "
-                      "column x_K.", left));
+                      "column x_K; its preview follows every change of its controls (no solve).", left));
     // not in v1: the grid family; the ENIGMAgrid H-grid runs the general solver (Case.hpp GridFamily)
     auto* fam = new QGroupBox("Grid family", left);
     auto* ff = new QFormLayout(fam);
@@ -787,6 +790,14 @@ QWidget* TurbolenzaWindow::meshPage()
         sp->setKeyboardTracking(false);
         return sp;
     };
+    hg_layout_ = new QComboBox(hgrid_box_);
+    hg_layout_->addItem("inside the passage (Aungier Fig. 5-5, default)");
+    hg_layout_->addItem("touching (walls from the LE split to the TE split)");
+    hg_layout_->setToolTip("Inside: the first and last blade stations x_F and x_K are columns of constant m' that cut the "
+                           "suction and the pressure side at two distinct nodes inside the passage (Aungier 2003 Sec. "
+                           "5.3, Fig. 5-5); the nose ahead of x_F and the tail behind x_K are outside the mesh, with a "
+                           "transition cell to the periodic lines. Touching: the previous grid, both walls meeting the "
+                           "periodic lines in one point at the LE and TE splits.");
     hg_up_ = ispin(3, 2000, hd.upstream_nodes);
     hg_blade_ = ispin(6, 5000, hd.blade_nodes);
     hg_down_ = ispin(3, 2000, hd.downstream_nodes);
@@ -796,33 +807,69 @@ QWidget* TurbolenzaWindow::meshPage()
     hg_le_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
     hg_te_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
     hg_wall_ = dspin(hgrid_box_, 1e-6, 0.49, 6, 0.001, "pitch");
-    hg_kx_ = dspin(hgrid_box_, 0.001, 0.999, 4, 0.005);
+    hg_fx_ = dspin(hgrid_box_, 0.0001, 0.9999, 4, 0.005);
+    hg_fcell_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
+    hg_kx_ = dspin(hgrid_box_, 0.0001, 0.9999, 4, 0.005);
     hg_kcell_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
+    hg_ftr_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.005, "c");
+    hg_ltr_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.005, "c");
+    hg_ftr_->setToolTip("the m' width of the transition cell from the last upstream periodic node to x_F (also the "
+                        "upstream periodic line's last cell); much narrower than the blade's half thickness at x_F "
+                        "makes the grid lines turn abruptly there");
+    hg_ltr_->setToolTip("the m' width of the transition cell from x_K to the first downstream periodic node (also the "
+                        "downstream periodic line's first cell)");
     hg_ratio_ = dspin(hgrid_box_, 1.01, 4.0, 4, 0.05);
-    hg_le_->setValue(hd.le_cell);
-    hg_te_->setValue(hd.te_cell);
-    hg_wall_->setValue(hd.wall_cell);
-    hg_kx_->setValue(hd.kutta_x_c);
-    hg_kcell_->setValue(hd.kutta_cell);
-    hg_ratio_->setValue(hd.refinement_ratio);
-    hg_kx_->setToolTip("x_K: the Kutta column at the fraction x_K of the LE -> TE chord (its axial position m'_K = LE_x + "
-                       "x_K (TE_x - LE_x)); the Kutta condition is equal wall speeds at that column, on every level");
-    hg_aft_->setToolTip("blade nodes from the Kutta column to the TE split, both included (of the blade nodes)");
-    hg_level_->setToolTip("refinement level k: every count of cells times r^k, every cell size / r^k; x_K fixed");
-    hf->addRow("upstream nodes (inlet -> LE split)", hg_up_);
-    hf->addRow("blade nodes (LE split -> TE split)", hg_blade_);
-    hf->addRow("of these, Kutta column -> TE split", hg_aft_);
-    hf->addRow("downstream nodes (TE split -> outlet)", hg_down_);
+    hg_fx_->setToolTip("x_F: the first blade station, an AXIAL fraction of the chord's axial extent (m'_F = LE_x + x_F "
+                       "(TE_x - LE_x)), not x/c; the x/c of its suction- and pressure-side nodes are shown beside it");
+    hg_kx_->setToolTip("x_K: the Kutta column (inside: the last blade station), an AXIAL fraction of the chord's axial "
+                       "extent (m'_K = LE_x + x_K (TE_x - LE_x)), not x/c; the Kutta condition is equal wall speeds at that "
+                       "column, on every level");
+    hg_fcell_->setToolTip("the wall's first m' step at x_F");
+    hg_kcell_->setToolTip("the m' step on both sides of the Kutta column (inside: the wall's last cell at x_K)");
+    hg_aft_->setToolTip("touching: blade nodes from the Kutta column to the TE split, both included (of the blade nodes)");
+    hg_level_->setToolTip("refinement level k: every count of cells times r^k, every cell size / r^k; x_F and x_K fixed");
+    hg_fx_xc_ = new QLabel(hgrid_box_);
+    hg_kx_xc_ = new QLabel(hgrid_box_);
+    hg_limits_ = new QLabel(hgrid_box_);
+    for (QLabel* l : {hg_fx_xc_, hg_kx_xc_, hg_limits_}) {
+        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        l->setWordWrap(true);
+    }
+    hg_limits_->setToolTip("The m' range in which a column of constant m' cuts the blade at exactly one suction-side and "
+                           "one pressure-side point (the section's C2 curves, split at the LE and TE points), as axial "
+                           "fractions, with the x/c of the SS and PS points where the limit column cuts them. x_F and x_K "
+                           "must lie strictly inside it.");
+    auto withReadout = [&](QWidget* input, QLabel* readout) {
+        auto* w = new QWidget(hgrid_box_);
+        auto* h = new QHBoxLayout(w);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->addWidget(input);
+        h->addWidget(readout, 1);
+        return w;
+    };
+    setHGridControls(hd);
+    hf->addRow("layout", hg_layout_);
+    hf->addRow("upstream nodes (inlet -> x_F / LE split)", hg_up_);
+    hf->addRow("blade nodes (x_F -> x_K / LE -> TE split)", hg_blade_);
+    hf->addRow("touching: Kutta column -> TE split", hg_aft_);
+    hf->addRow("downstream nodes (x_K / TE split -> outlet)", hg_down_);
     hf->addRow("across nodes (j)", hg_across_);
-    hf->addRow("LE cell (m' step)", hg_le_);
-    hf->addRow("TE cell (m' step)", hg_te_);
-    hf->addRow("wall cell (across)", hg_wall_);
-    hf->addRow("Kutta column x_K (x/c)", hg_kx_);
+    hf->addRow("first blade station x_F (axial)", withReadout(hg_fx_, hg_fx_xc_));
+    hf->addRow("first station cell (m' step)", hg_fcell_);
+    hf->addRow("transition before x_F (m' width)", hg_ftr_);
+    hf->addRow("Kutta column = last station x_K (axial)", withReadout(hg_kx_, hg_kx_xc_));
     hf->addRow("Kutta column cell (m' step)", hg_kcell_);
+    hf->addRow("transition after x_K (m' width)", hg_ltr_);
+    hf->addRow("station limits", hg_limits_);
+    hf->addRow("touching: LE cell (m' step)", hg_le_);
+    hf->addRow("touching: TE cell (m' step)", hg_te_);
+    hf->addRow("wall cell (across)", hg_wall_);
     hf->addRow("refinement level k", hg_level_);
     hf->addRow("refinement ratio r", hg_ratio_);
     v->addWidget(hgrid_box_);
-    auto* gen = new QPushButton("Generate mesh", left);
+    auto* gen = new QPushButton("Regenerate mesh", left);
+    gen->setToolTip("Builds the mesh of the current settings (the H-grid's preview also follows every change of its "
+                    "controls by itself)");
     gen_button_ = gen;
     v->addWidget(gen);
     mesh_error_ = new QLabel(left);
@@ -856,18 +903,47 @@ QWidget* TurbolenzaWindow::meshPage()
             if (k == 0 && level_->currentIndex() == explicit_index) level_->setCurrentText("medium");
         }
         mesh_case_.reset();
+        if (hgrid) schedulePreview();
+    };
+    auto layoutChanged = [this] {
+        const bool inside = hg_layout_->currentIndex() == 0;
+        for (QWidget* w : {static_cast<QWidget*>(hg_fx_), static_cast<QWidget*>(hg_fcell_), static_cast<QWidget*>(hg_fx_xc_),
+                           static_cast<QWidget*>(hg_limits_), static_cast<QWidget*>(hg_ftr_), static_cast<QWidget*>(hg_ltr_)})
+            w->setEnabled(inside);
+        for (QWidget* w : {static_cast<QWidget*>(hg_le_), static_cast<QWidget*>(hg_te_), static_cast<QWidget*>(hg_aft_)})
+            w->setEnabled(!inside);
     };
     connect(level_, &QComboBox::currentIndexChanged, this, explicitGrid);
     connect(family_, &QComboBox::currentIndexChanged, this, familyChanged);
+    // the live preview (schedulePreview): every H-grid control, the extensions
+    connect(hg_layout_, &QComboBox::currentIndexChanged, this, [this, layoutChanged] {
+        layoutChanged();
+        schedulePreview();
+    });
     for (auto* sp : {hg_up_, hg_blade_, hg_down_, hg_across_, hg_aft_, hg_level_})
-        connect(sp, &QSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
-    for (auto* sp : {hg_le_, hg_te_, hg_wall_, hg_kx_, hg_kcell_, hg_ratio_})
-        connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
+        connect(sp, &QSpinBox::valueChanged, this, [this] { schedulePreview(); });
+    for (auto* sp : {hg_le_, hg_te_, hg_wall_, hg_fx_, hg_fcell_, hg_kx_, hg_kcell_, hg_ratio_, hg_ftr_, hg_ltr_})
+        connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { schedulePreview(); });
+    preview_timer_ = new QTimer(this);
+    preview_timer_->setSingleShot(true);
+    preview_timer_->setInterval(250);
+    connect(preview_timer_, &QTimer::timeout, this, [this] {
+        if (mesh_watch_->isRunning()) {
+            preview_pending_ = true;  // built when the running build finishes (meshFinished)
+            return;
+        }
+        startMeshBuild();
+    });
+    layoutChanged();
     connect(edge_nodes_, &QComboBox::currentIndexChanged, this, [this] { mesh_case_.reset(); });
     explicitGrid();
     familyChanged();
     for (auto* s : {n_passage_, n_eta_}) connect(s, &QSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
-    for (auto* s : {ext_up_, ext_down_}) connect(s, &QDoubleSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
+    for (auto* s : {ext_up_, ext_down_})
+        connect(s, &QDoubleSpinBox::valueChanged, this, [this] {
+            if (family_->currentIndex() == 2) schedulePreview();  // the H-grid's inlet and outlet lines
+            else mesh_case_.reset();
+        });
     connect(gen, &QPushButton::clicked, this, [this] { generateMesh(); });
     mesh_watch_ = new QFutureWatcher<MeshJob>(this);
     connect(mesh_watch_, &QFutureWatcher<MeshJob>::finished, this, [this] { meshFinished(); });
@@ -879,24 +955,76 @@ QWidget* TurbolenzaWindow::meshPage()
     return page;
 }
 
-bool TurbolenzaWindow::generateMesh(bool wait)
+void TurbolenzaWindow::schedulePreview()
 {
-    if (mesh_watch_->isRunning()) return false;
-    mesh_error_->clear();
-    mesh_info_->clear();
-    mesh_case_.reset();
+    if (hg_programmatic_ || syncing_ || !family_ || family_->currentIndex() != 2) return;
+    ++preview_generation_;  // a build of an older generation is no longer current
+    if (preview_timer_) preview_timer_->start();  // (re)start the debounce
+}
+
+void TurbolenzaWindow::setHGridControls(const T::HGridSettings& h)
+{
+    hg_programmatic_ = true;
+    hg_layout_->setCurrentIndex(h.layout == T::HGridLayout::Touching ? 1 : 0);
+    hg_up_->setValue(h.upstream_nodes);
+    hg_blade_->setValue(h.blade_nodes);
+    hg_down_->setValue(h.downstream_nodes);
+    hg_across_->setValue(h.across_nodes);
+    hg_aft_->setValue(h.aft_nodes);
+    hg_level_->setValue(h.level);
+    hg_le_->setValue(h.le_cell);
+    hg_te_->setValue(h.te_cell);
+    hg_wall_->setValue(h.wall_cell);
+    hg_fx_->setValue(h.first_x);
+    hg_fcell_->setValue(h.first_cell);
+    hg_kx_->setValue(h.kutta_x);
+    hg_kcell_->setValue(h.kutta_cell);
+    hg_ftr_->setValue(h.first_transition);
+    hg_ltr_->setValue(h.last_transition);
+    hg_ratio_->setValue(h.refinement_ratio);
+    hg_programmatic_ = false;
+}
+
+bool TurbolenzaWindow::previewBusy() const
+{
+    return (preview_timer_ && preview_timer_->isActive()) || mesh_watch_->isRunning() || preview_pending_;
+}
+
+void TurbolenzaWindow::startMeshBuild()
+{
+    preview_pending_ = false;
+    const bool hgrid = family_->currentIndex() == 2;
+    if (!hgrid) mesh_case_.reset();  // the H-grid keeps its last valid preview until a new one is built
     QString input_error;
     const auto input = caseInput(input_error);
     if (!input) {
         mesh_error_->setText(input_error);
-        return false;
+        return;
     }
+    ++mesh_builds_;
     // build_case (cascade + grid; a standard level searches its candidates, ~0.35 s each) runs off
-    // the GUI thread
+    // the GUI thread; never a solve
     gen_button_->setEnabled(false);
-    mesh_info_->setText("generating the mesh...");
-    mesh_watch_->setFuture(QtConcurrent::run([st = settings(), in = *input] {
+    if (!hgrid) mesh_info_->setText("generating the mesh...");
+    mesh_watch_->setFuture(QtConcurrent::run([st = settings(), in = *input, gen = preview_generation_, hgrid] {
         MeshJob j;
+        j.generation = gen;
+        j.hgrid = hgrid;
+        j.hsettings = st.hgrid;
+        if (hgrid && !in.stream) {  // the station readouts from the section's C2 curves, even if the mesh is refused
+            try {
+                const T::Cascade cas = T::make_cascade(in.section, st.solidity, st.stagger_deg);
+                try {
+                    j.limits = T::hgrid_station_limits(cas);
+                } catch (const std::exception& e) {
+                    j.limits_err = e.what();
+                }
+                j.cut_first = T::hgrid_column_cut(cas, st.hgrid.first_x);
+                j.cut_last = T::hgrid_column_cut(cas, st.hgrid.kutta_x);
+            } catch (const std::exception& e) {
+                j.limits_err = e.what();
+            }
+        }
         try {
             j.c = in.stream ? T::build_case(st, *in.stream) : T::build_case(st, in.section);
         } catch (const T::GridGenerationError& e) {
@@ -915,15 +1043,64 @@ bool TurbolenzaWindow::generateMesh(bool wait)
         }
         return j;
     }));
+}
+
+bool TurbolenzaWindow::generateMesh(bool wait)
+{
+    if (mesh_watch_->isRunning()) return false;
+    if (preview_timer_) preview_timer_->stop();
+    ++preview_generation_;
+    mesh_error_->clear();
+    if (family_->currentIndex() != 2) mesh_info_->clear();
+    startMeshBuild();
+    if (!mesh_watch_->isRunning()) return false;
     if (!wait) return true;
-    while (mesh_watch_->isRunning() || !gen_button_->isEnabled()) QApplication::processEvents(QEventLoop::AllEvents, 50);
-    return mesh_case_.has_value();
+    while (previewBusy() || !gen_button_->isEnabled()) QApplication::processEvents(QEventLoop::AllEvents, 50);
+    // the H-grid keeps its last valid preview when refused: then this build did not succeed
+    return mesh_case_.has_value() && (family_->currentIndex() != 2 || mesh_error_->text().isEmpty());
+}
+
+void TurbolenzaWindow::showStationReadouts(const MeshJob& j)
+{
+    auto cut = [](const std::optional<T::HGridColumnCut>& c) {
+        if (!c) return QString("—");
+        if (c->n_ss == 1 && c->n_ps == 1)
+            return QString("SS node x/c %1, PS node x/c %2").arg(c->x_c_ss, 0, 'f', 5).arg(c->x_c_ps, 0, 'f', 5);
+        return QString("<span style='color:#b00'>the column cuts the SS %1 and the PS %2 times</span>").arg(c->n_ss).arg(c->n_ps);
+    };
+    hg_fx_xc_->setText(cut(j.cut_first));
+    hg_kx_xc_->setText(cut(j.cut_last));
+    if (j.limits)
+        hg_limits_->setText(QString("x_F > %1 (SS x/c %2, PS x/c %3); x_K < %4 (SS x/c %5, PS x/c %6)")
+                                .arg(j.limits->first_x, 0, 'f', 6)
+                                .arg(j.limits->first_x_c_ss, 0, 'f', 5)
+                                .arg(j.limits->first_x_c_ps, 0, 'f', 5)
+                                .arg(j.limits->last_x, 0, 'f', 6)
+                                .arg(j.limits->last_x_c_ss, 0, 'f', 5)
+                                .arg(j.limits->last_x_c_ps, 0, 'f', 5));
+    else
+        hg_limits_->setText(j.limits_err.isEmpty() ? QString("—") : "<span style='color:#b00'>" + j.limits_err.toHtmlEscaped() + "</span>");
 }
 
 void TurbolenzaWindow::meshFinished()
 {
     MeshJob j = mesh_watch_->result();
     gen_button_->setEnabled(true);
+    if (j.hgrid && (j.generation != preview_generation_ || preview_pending_)) {
+        // a change arrived during the build: this result is no longer current; build the latest settings
+        if (!(preview_timer_ && preview_timer_->isActive())) startMeshBuild();
+        return;
+    }
+    if (j.hgrid) showStationReadouts(j);
+    if (!j.c && j.hgrid && mesh_case_ && mesh_case_->hgrid) {
+        // refused: keep the last valid preview, the refusal in red next to it (never clamped)
+        mesh_error_->setText("Refused, the preview shows the last valid mesh: " + j.err);
+        grid_plot_->setBadge({"refused: the last valid mesh is shown (" + j.err.left(160) + ")", 2});
+        grid_plot_->update();
+        status_->setText("H-grid refused");
+        return;
+    }
+    mesh_error_->clear();
     mesh_info_->clear();
     if (!j.c) {
         mesh_error_->setText(j.err);
@@ -940,19 +1117,36 @@ void TurbolenzaWindow::meshFinished()
         const auto& h = *c.hgrid;
         Tl::drawGrid(grid_plot_, gr, h.i_kutta);
         grid_plot_->setBadge({});
-        QString t = QString("<b>ENIGMAgrid H-grid %1 x %2 nodes</b> (i x j), level %3: LE split i = %4, Kutta column i = %5 "
-                            "(x/c of its wall nodes %6 / %7), TE split i = %8; least scaled Jacobian %9")
-                        .arg(h.ni)
-                        .arg(h.nj)
-                        .arg(h.level.level)
-                        .arg(h.i_le)
-                        .arg(h.i_kutta)
-                        .arg(h.kutta_x_c_lower, 0, 'f', 5)
-                        .arg(h.kutta_x_c_upper, 0, 'f', 5)
-                        .arg(h.i_te)
-                        .arg(h.min_scaled_jacobian, 0, 'g', 4);
-        t += "<br>The Kutta condition of the general solver is <b>equal wall speeds at the Kutta column</b>, not at the "
-             "trailing edge; the walls beyond it are meshed to the TE split.";
+        const bool inside = h.layout == T::HGridLayout::Inside;
+        QString t = inside ? QString("<b>ENIGMAgrid H-grid %1 x %2 nodes</b> (i x j), level %3, blade stations inside: first "
+                                     "i = %4 (x/c of its wall nodes %5 / %6), last = Kutta column i = %7 (x/c %8 / %9); "
+                                     "least scaled Jacobian %10")
+                                 .arg(h.ni)
+                                 .arg(h.nj)
+                                 .arg(h.level.level)
+                                 .arg(h.i_le)
+                                 .arg(h.first_x_c_lower, 0, 'f', 5)
+                                 .arg(h.first_x_c_upper, 0, 'f', 5)
+                                 .arg(h.i_kutta)
+                                 .arg(h.kutta_x_c_lower, 0, 'f', 5)
+                                 .arg(h.kutta_x_c_upper, 0, 'f', 5)
+                                 .arg(h.min_scaled_jacobian, 0, 'g', 4)
+                           : QString("<b>ENIGMAgrid H-grid %1 x %2 nodes</b> (i x j), level %3, touching: LE split i = %4, "
+                                     "Kutta column i = %5 (x/c of its wall nodes %6 / %7), TE split i = %8; least scaled "
+                                     "Jacobian %9")
+                                 .arg(h.ni)
+                                 .arg(h.nj)
+                                 .arg(h.level.level)
+                                 .arg(h.i_le)
+                                 .arg(h.i_kutta)
+                                 .arg(h.kutta_x_c_lower, 0, 'f', 5)
+                                 .arg(h.kutta_x_c_upper, 0, 'f', 5)
+                                 .arg(h.i_te)
+                                 .arg(h.min_scaled_jacobian, 0, 'g', 4);
+        t += inside ? "<br>The Kutta condition of the general solver is <b>equal wall speeds at the Kutta column</b>, the "
+                      "last blade station; the nose ahead of x_F and the tail behind x_K are outside the mesh."
+                    : "<br>The Kutta condition of the general solver is <b>equal wall speeds at the Kutta column</b>, not at "
+                      "the trailing edge; the walls beyond it are meshed to the TE split.";
         t += "<pre>" + QString::fromStdString(T::format_grid_summary(c)).toHtmlEscaped() + "</pre>";
         mesh_info_->setText(t);
         status_->setText(QString("H-grid %1 x %2").arg(h.ni).arg(h.nj));
@@ -1262,6 +1456,7 @@ T::CaseSettings TurbolenzaWindow::settings() const
     s.edge_nodes = edge_nodes_->currentIndex() == 1 ? T::EdgeNodes::Touching : T::EdgeNodes::Inside;
     // not in v1: the grid family and the H-grid's knobs
     s.grid_family = family_->currentIndex() == 2 ? T::GridFamily::EnigmaHGrid : T::GridFamily::Aungier;
+    s.hgrid.layout = hg_layout_->currentIndex() == 1 ? T::HGridLayout::Touching : T::HGridLayout::Inside;
     s.hgrid.upstream_nodes = hg_up_->value();
     s.hgrid.blade_nodes = hg_blade_->value();
     s.hgrid.downstream_nodes = hg_down_->value();
@@ -1270,7 +1465,11 @@ T::CaseSettings TurbolenzaWindow::settings() const
     s.hgrid.le_cell = hg_le_->value();
     s.hgrid.te_cell = hg_te_->value();
     s.hgrid.wall_cell = hg_wall_->value();
-    s.hgrid.kutta_x_c = hg_kx_->value();
+    s.hgrid.first_x = hg_fx_->value();
+    s.hgrid.first_cell = hg_fcell_->value();
+    s.hgrid.first_transition = hg_ftr_->value();
+    s.hgrid.last_transition = hg_ltr_->value();
+    s.hgrid.kutta_x = hg_kx_->value();
     s.hgrid.kutta_cell = hg_kcell_->value();
     s.hgrid.level = hg_level_->value();
     s.hgrid.refinement_ratio = hg_ratio_->value();
@@ -1394,8 +1593,8 @@ QWidget* TurbolenzaWindow::studyPage()
     study_family_->addItem("Aungier standard levels");
     study_family_->addItem("ENIGMAgrid H-grid levels (general solver)");
     study_family_->setToolTip("ENIGMAgrid H-grid: the Mesh page's H-grid knobs at levels L0 .. L<n-1> (every count of "
-                              "cells times r^k, every cell / r^k, x_K fixed); the dm/c column is then the Kutta column's "
-                              "m' step / c");
+                              "cells times r^k, every cell / r^k, x_F and x_K fixed); the dm/c column is then the Kutta "
+                              "column's m' step / c");
     lh->addWidget(study_family_);
     for (const char* name : T::kGridLevels) {
         auto* c = new QCheckBox(name, lg);

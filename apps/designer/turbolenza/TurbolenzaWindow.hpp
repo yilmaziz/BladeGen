@@ -36,6 +36,7 @@
 
 #include <QFutureWatcher>
 #include <QMainWindow>
+#include <QTimer>
 
 #include <atomic>
 #include <memory>
@@ -81,6 +82,18 @@ public:
     /// message on the Mesh page).  wait: block (with the event loop running) until it is built and
     /// return whether it was; otherwise return whether the build started.
     bool generateMesh(bool wait = false);
+    /// Not in v1: the H-grid's live preview.  A change of an H-grid control (by the user, not by setHGridControls)
+    /// restarts a 250 ms single-shot timer; its timeout builds the mesh only (build_case, never a solve) on the mesh
+    /// worker, one build at a time: a change during a build marks it pending and the result of a build that is no
+    /// longer current is dropped (its generation is older than the latest change), then the latest settings are built.
+    /// A refused build keeps the last valid preview and shows the refusal in red next to it.
+    void schedulePreview();
+    /// The H-grid controls from s without starting a preview (a programmatic update).
+    void setHGridControls(const BladeGen::Turbolenza::HGridSettings& s);
+    /// Builds started on the mesh worker (live previews and the Regenerate button), for the self-test.
+    [[nodiscard]] int meshBuilds() const { return mesh_builds_; }
+    /// True while a preview is waiting for its timer or a build runs.
+    [[nodiscard]] bool previewBusy() const;
     void startRun();
     void stopRun();
     [[nodiscard]] bool running() const { return worker_.joinable(); }
@@ -107,7 +120,16 @@ private:
     {
         std::optional<BladeGen::Turbolenza::Case> c;
         QString err;
+        quint64 generation = 0;  ///< the preview generation the build was started for
+        bool hgrid = false;      ///< built for the H-grid family
+        // the H-grid's station readouts, from the section's C2 curves (even when the mesh is refused)
+        std::optional<BladeGen::Turbolenza::HGridStationLimits> limits;
+        QString limits_err;
+        std::optional<BladeGen::Turbolenza::HGridColumnCut> cut_first, cut_last;
+        BladeGen::Turbolenza::HGridSettings hsettings;  ///< the H-grid settings built
     };
+    void startMeshBuild();
+    void showStationReadouts(const MeshJob& j);
     class Observer;
     class PostWindow;
 
@@ -247,6 +269,16 @@ private:
     QSpinBox* hg_level_ = nullptr;
     QDoubleSpinBox *hg_le_ = nullptr, *hg_te_ = nullptr, *hg_wall_ = nullptr, *hg_kx_ = nullptr, *hg_kcell_ = nullptr;
     QDoubleSpinBox* hg_ratio_ = nullptr;
+    QComboBox* hg_layout_ = nullptr;   ///< inside (Aungier, default) / touching (the LE / TE splits)
+    QDoubleSpinBox *hg_fx_ = nullptr, *hg_fcell_ = nullptr;  ///< inside: the first blade station x_F and its cell
+    QDoubleSpinBox *hg_ftr_ = nullptr, *hg_ltr_ = nullptr;   ///< inside: the transition widths before x_F, after x_K
+    QLabel *hg_fx_xc_ = nullptr, *hg_kx_xc_ = nullptr;      ///< read-only x/c of the stations' SS and PS nodes
+    QLabel* hg_limits_ = nullptr;      ///< read-only: the station limits (one SS and one PS cut)
+    QTimer* preview_timer_ = nullptr;  ///< the live preview's debounce (250 ms, single shot)
+    quint64 preview_generation_ = 0;   ///< bumped by every change of an H-grid control
+    bool preview_pending_ = false;     ///< a change arrived while a build was running
+    bool hg_programmatic_ = false;     ///< setHGridControls is writing the controls: no preview
+    int mesh_builds_ = 0;
     QComboBox* level_ = nullptr;
     QComboBox* edge_nodes_ = nullptr;  ///< first / last blade nodes: inside (default) or touching (experiment)
     QSpinBox *n_passage_ = nullptr, *n_eta_ = nullptr;

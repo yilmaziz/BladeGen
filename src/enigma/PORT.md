@@ -33,8 +33,19 @@ executable per module, registered with ctest as `enigma.<module>`.
 - `tests/enigma/test_bladegen.cpp`, `tests/enigma/test_hgrid.cpp`: the data path only
   (`ENIGMA_SOURCE_DIR "/data/bladegen/"`, CMake defines `ENIGMA_SOURCE_DIR` as `tests/enigma`).
 - Line endings normalized to LF (BladeGen's `.gitattributes`).
+- Two warning fixes for BladeGen's CI compilers (branch `fix/v1.0.5-ci`), below.
 - Every other file is byte-identical to `0864a8a` apart from the line endings (checked with
   `diff --strip-trailing-cr`).
+
+### Warning fixes (not in ENIGMAgrid `0864a8a`)
+
+ENIGMAgrid builds with its own flags; BladeGen's CI compilers stopped on these two lines (v1.0.5 CI run
+46665186923).  Neither edit changes behaviour.
+
+| file | line | compiler, warning | edit and reason |
+|---|---|---|---|
+| `src/enigma/math/quadrature.cpp` | 583 | AppleClang, `-Wunused-lambda-capture` (`-Werror`) | the lambda `decide` captured `u`, a `constexpr double`; reading a constexpr local is not an odr-use, so the capture was redundant.  Capture list `[&bound, u, probe]` -> `[&bound, probe]`; `u` keeps the same value. |
+| `tests/enigma/test_curve.cpp` | 580 | MSVC 19.44 (VS 2022 17.14), C4127 "conditional expression is constant" (`/WX`) | `if (0.3 + 2 * kPi - 0.3 == 2 * kPi)` -> `if constexpr (...)`.  The condition is a constant expression either way; it holds (2 kPi is exact, 0.3 + 2 kPi - 0.3 rounds back to it), so the check still runs. |
 
 ## Left out
 

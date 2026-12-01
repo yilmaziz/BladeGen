@@ -580,7 +580,7 @@ AdaptiveResult drive_bounded(const std::vector<BoundedTask>& tasks, const Adapti
         return out;
     };
     // The test after each pass: true to accept, false to go on; throws when the rounding alone is too large.
-    const auto decide = [&bound, u, probe](const Sums& s, bool trusted) {
+    const auto decide = [&bound, probe](const Sums& s, bool trusted) {
         const double b = bound(s.value);
         if (s.floor + (16.0 * u) * s.abs > b) throw detail::RoundingFloorError(true);
         const double rounding = s.noise + (16.0 * u) * s.abs;

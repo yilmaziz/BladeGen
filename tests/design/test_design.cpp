@@ -221,8 +221,8 @@ TEST_CASE("Design JSON: the NACA 65 te_radius (herrig_round_te) round trips; fil
     try {
         (void)design_from_json(badj);
         FAIL("an invalid te_radius was accepted");
-    } catch (const std::invalid_argument& e) {
-        CHECK(std::string(e.what()).find("te_radius") != std::string::npos);
+    } catch (const std::invalid_argument& ex) {
+        CHECK(std::string(ex.what()).find("te_radius") != std::string::npos);
     }
     auto bad = d;
     bad.layers[2].naca.te_radius = 0.015;

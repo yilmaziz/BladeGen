@@ -417,6 +417,51 @@ TEST_CASE("diffusion: both families on emery, finite indicators and consistent s
     CHECK(std::abs(points[0].signed_arc - points[1].signed_arc) <= tol);
 }
 
+TEST_CASE("diffusion: a two-way BL run labels the final displacement-corrected solve and keeps BL iteration 0's",
+          "[turbolenza][diffusion][viscous]")
+{
+    CaseSettings s;  // test_viscous.cpp's synthetic case
+    s.chord = 0.127;
+    s.inlet_mach = 0.5;
+    s.inlet_total_temperature = 335.0;
+    s.inlet_total_pressure = 79000.0;
+    s.grid_level = "very_coarse";
+    s.density_tolerance = 1e-6;
+    s.kutta_tolerance = 1e-6;
+    s.density_relaxation = 0.5;
+    s.kutta_relaxation = 0.5;
+    s.max_density_iterations = 3000;
+    s.max_kutta_iterations = 3000;
+    s.measure_runtime = false;
+    const RunResult inviscid = run_case(build_case(s, fixture::synthetic_section()));
+    REQUIRE(inviscid.converged);
+    REQUIRE(inviscid.summary);
+    REQUIRE(inviscid.summary->diffusion);
+    CHECK(inviscid.summary->diffusion->basis == "inviscid solution");
+    CHECK_FALSE(inviscid.summary->diffusion_uncoupled);
+    s.viscous = true;
+    s.bl_coupling = BlCoupling::TwoWay;
+    s.max_bl_iterations = 2;  // a short coupling: converged or not, the reported solve is its last one
+    const RunResult r = run_case(build_case(s, fixture::synthetic_section()));
+    REQUIRE(r.viscous);
+    REQUIRE(r.summary);
+    REQUIRE(r.summary->diffusion);
+    REQUIRE(r.summary->diffusion_uncoupled);
+    const DiffusionIndicators& k = *r.summary->diffusion;
+    const DiffusionIndicators& u = *r.summary->diffusion_uncoupled;
+    CHECK(k.basis.find("displacement-corrected") != std::string::npos);
+    CHECK(k.basis.find(std::to_string(r.viscous->history.back().k)) != std::string::npos);
+    CHECK(u.basis.find("BL iteration 0") != std::string::npos);
+    // BL iteration 0 is the inviscid solve, bit for bit
+    const DiffusionIndicators& i = *inviscid.summary->diffusion;
+    CHECK(u.D_eq == i.D_eq);
+    CHECK(u.de_haller == i.de_haller);
+    CHECK(u.DF == i.DF);
+    CHECK(k.DF != i.DF);  // the coupled solve differs
+    const std::string report = format_run_report(r);
+    CHECK(report.find("first inviscid solve (BL iteration 0)") != std::string::npos);
+}
+
 TEST_CASE("diffusion: layer mode refuses the indicators with a note", "[turbolenza][diffusion][sheet]")
 {
     D::BladeDesign design = D::BladeDesign::defaults();

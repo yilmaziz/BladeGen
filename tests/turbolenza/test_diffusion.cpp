@@ -535,7 +535,10 @@ TEST_CASE("diffusion: the run report and run_summary.json of 98b96d9 are unchang
             const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
             INFO(key);
             REQUIRE(now.count(key) == 1);
-            if (key != "/started" && key != "/runtime/logical_cpus_available") CHECK(now[key] == value);
+            // the build's description (/environment/: compiler, Eigen, OpenMP, PARDISO) is the machine's, not the
+            // run's: the key must be there, its value is that of the compiler and libraries the test was built with
+            const bool environment = key.rfind("/environment/", 0) == 0;
+            if (key != "/started" && key != "/runtime/logical_cpus_available" && !environment) CHECK(now[key] == value);
             ++compared;
         }
         CHECK(compared > 150);

@@ -5,6 +5,8 @@
 #include "ParameterPanel.hpp"
 #include "PlotWidget.hpp"
 
+#include "turbolenza/RunFileBladeGen.hpp"
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -13,11 +15,13 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -31,6 +35,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -49,7 +54,7 @@ namespace {
 enum Page : int { kBlade = 0, kCascade, kMesh, kSolver, kRun, kPost, kStudy };
 constexpr double kDeg = 180.0 / std::numbers::pi;
 const QStringList kExportNames = {"surface_mach.csv", "surface_pressure.csv", "convergence_history.csv", "fields.csv", "run_summary.json",
-                                  "bl_suction.csv", "bl_pressure.csv", "bl_history.csv"};
+                                  "bl_suction.csv", "bl_pressure.csv", "bl_history.csv", "case.json", "solution.json"};
 
 }  // namespace
 
@@ -249,6 +254,7 @@ void TurbolenzaWindow::buildMenus()
 {
     auto* file = menuBar()->addMenu("&File");
     file->addAction("&Save results...", this, [this] { saveDialog(); });
+    file->addAction("&Load run...", this, [this] { loadDialog(); });  // not in v1: a saved run folder
     file->addAction("Save &mesh study...", this, [this] { saveStudyDialog(); });
     file->addSeparator();
     file->addAction("&Close", this, [this] { close(); });
@@ -348,6 +354,8 @@ void TurbolenzaWindow::startRun()
         return;
     }
     run_settings_ = settings();
+    run_record_ = runRecord(run_settings_, *input);  // not in v1: case.json of this run (the layer copy at its start)
+    no_solution_note_.clear();
     records_.clear();
     result_.reset();
     run_case_.reset();
@@ -831,6 +839,13 @@ void TurbolenzaWindow::showContours()
         contour_bl_->setToolTip("a viscous run: the displacement thickness δ* (solid) and the layer thickness δ (dashed) drawn "
                                 "normal to the blade surfaces, and the separation points (x); the wake is not drawn");
         row->addWidget(contour_bl_);
+        // not in v1: the drawn solution's own grid over the contours (kept while the field changes and between runs)
+        contour_grid_ = new QCheckBox("show grid", contour_win_);
+        contour_grid_->setChecked(false);
+        contour_grid_->setToolTip("the grid of the drawn solution, thin and semi-transparent, on every passage copy: "
+                                  "Aungier's grid at the solution's exit angle; the ENIGMAgrid H-grid rebuilt at its final "
+                                  "β_out (not the Mesh page's preview)");
+        row->addWidget(contour_grid_);
         row->addStretch(1);
         contour_win_->box->addLayout(row);
         contour_plot_ = new PlotWidget(contour_win_);
@@ -839,6 +854,7 @@ void TurbolenzaWindow::showContours()
         connect(bands_, &QSpinBox::valueChanged, this, [this] { redrawContours(); });
         connect(isolines_, &QCheckBox::toggled, this, [this] { redrawContours(); });
         connect(contour_bl_, &QCheckBox::toggled, this, [this] { redrawContours(); });
+        connect(contour_grid_, &QCheckBox::toggled, this, [this] { redrawContours(); });
     }
     redrawContours();
     contour_win_->show();
@@ -849,7 +865,7 @@ void TurbolenzaWindow::redrawContours()
 {
     if (!contour_plot_) return;
     if (!result_ || !result_->solution) {
-        contour_plot_->setBadge({"no solution yet: run a case", 1});
+        contour_plot_->setBadge({no_solution_note_.isEmpty() ? QString("no solution yet: run a case") : no_solution_note_, 1});
         contour_plot_->setInfo({});  // no readout without the solution it belongs to
         contour_plot_->update();
         return;
@@ -864,7 +880,7 @@ void TurbolenzaWindow::redrawContours()
     // the readout and the stagnation markers come from the same RunResult as the drawn solution (never cached)
     Tl::drawContours(contour_plot_, *r.solution, mach ? Tl::ContourField::Mach : Tl::ContourField::Pressure, bands_->value(),
                      isolines_->isChecked(), title, r.viscous && contour_bl_->isChecked() ? &*r.viscous : nullptr,
-                     r.summary ? &*r.summary : nullptr);
+                     r.summary ? &*r.summary : nullptr, contour_grid_->isChecked());
     contour_plot_->setBadge({});
 }
 
@@ -914,7 +930,7 @@ void TurbolenzaWindow::redrawLoading()
 {
     if (!loading_plot_) return;
     if (!result_ || !result_->solution) {
-        loading_plot_->setBadge({"no solution yet: run a case", 1});
+        loading_plot_->setBadge({no_solution_note_.isEmpty() ? QString("no solution yet: run a case") : no_solution_note_, 1});
         loading_plot_->update();
         return;
     }
@@ -995,7 +1011,9 @@ void TurbolenzaWindow::redrawBoundaryLayer()
     if (!bl_plot_) return;
     if (!result_ || !result_->viscous) {
         for (auto* w : {bl_plot_, bl_change_plot_, bl_beta_plot_}) {
-            w->setBadge({"no boundary layer: run a case with the boundary layer on (Solver page)", 1});
+            w->setBadge({no_solution_note_.isEmpty() ? QString("no boundary layer: run a case with the boundary layer on (Solver page)")
+                                                     : no_solution_note_,
+                         1});
             w->update();
         }
         return;
@@ -1044,6 +1062,10 @@ QStringList TurbolenzaWindow::saveResults(const QString& dir, bool overwrite)
     // export_run returns the names of the files it wrote, relative to dir
     for (const auto& f : T::export_run(*result_, *run_case_, dir.toStdString(), overwrite))
         out << QDir(dir).filePath(QString::fromStdString(f));
+    // not in v1: the complete inputs and solution, what "Load run" reads (RunFile.hpp)
+    if (run_record_)
+        for (const auto& f : T::export_run_state(*result_, *run_record_, dir.toStdString(), overwrite))
+            out << QDir(dir).filePath(QString::fromStdString(f));
     // the plots (each window laid out at its size even when it is hidden)
     showResiduals();
     showContours();
@@ -1112,6 +1134,262 @@ void TurbolenzaWindow::saveDialog()
     }
 }
 
+// ── load a saved run (not in v1) ─────────────────────────────────────────────
+
+namespace {
+
+/// The keys (dotted paths) where two JSON objects differ.
+void differences(const nlohmann::json& a, const nlohmann::json& b, const std::string& path, QStringList& out)
+{
+    if (a.is_object() && b.is_object()) {
+        for (auto it = a.begin(); it != a.end(); ++it)
+            differences(it.value(), b.contains(it.key()) ? b.at(it.key()) : nlohmann::json(), path.empty() ? it.key() : path + "." + it.key(), out);
+        return;
+    }
+    if (a.dump() != b.dump())
+        out << QString("%1 (saved %2, the page gives %3)").arg(QString::fromStdString(path), QString::fromStdString(a.dump()),
+                                                              QString::fromStdString(b.dump()));
+}
+
+}  // namespace
+
+void TurbolenzaWindow::loadDialog()
+{
+    if (running() || studyRunning()) {
+        QMessageBox::information(this, "TURBOlenza", "A solve is running: stop it before loading a run.");
+        return;
+    }
+    const QString dir = QFileDialog::getExistingDirectory(this, "Load the TURBOlenza run saved in");
+    if (dir.isEmpty()) return;
+    QString report;
+    const bool ok = loadRun(dir, &report);
+    if (!ok) QMessageBox::warning(this, "TURBOlenza", "The run was not loaded:\n\n" + report);
+    else if (!report.isEmpty()) QMessageBox::information(this, "TURBOlenza", report);
+}
+
+bool TurbolenzaWindow::loadRun(const QString& dir, QString* report)
+{
+    QStringList notes;
+    bool ok = false;
+    if (running() || studyRunning()) {
+        notes << "a solve is running: stop it first";
+    } else if (QFileInfo::exists(QDir(dir).filePath(T::kRunCaseFile))) {
+        ok = loadSavedRun(dir, notes);
+    } else if (QFileInfo::exists(QDir(dir).filePath("run_summary.json"))) {
+        ok = loadOlderRun(dir, notes);
+    } else {
+        notes << QString("%1 holds neither %2 nor run_summary.json: not a TURBOlenza run folder").arg(dir, T::kRunCaseFile);
+    }
+    for (const QString& n : notes) std::printf("turbolenza load: %s\n", qPrintable(n));
+    if (report) *report = notes.join("\n");
+    return ok;
+}
+
+bool TurbolenzaWindow::loadSavedRun(const QString& dir, QStringList& notes)
+{
+    // 1. the inputs, strictly; nothing in the window changes when they are refused
+    T::RunCaseRecord rec;
+    std::optional<T::BladeRecord> blade;
+    try {
+        rec = T::read_run_case(QDir(dir).filePath(T::kRunCaseFile).toStdString());
+        if (!rec.blade.is_null()) blade = T::blade_record_from_json(rec.blade);
+    } catch (const std::exception& e) {
+        notes << QString("case.json refused: %1").arg(e.what());
+        return false;
+    }
+    const bool layer_mode = rec.settings.stream_surface == T::StreamSurfaceKind::Layer;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    // 2. the blade: the run's BladeGen layer (its section rebuilt below and compared with the saved one)
+    if (blade) {
+        int k = blade->source_layer;
+        const auto& layers = s_.design.layers;
+        const bool same = k >= 0 && k < static_cast<int>(layers.size()) && layers[static_cast<std::size_t>(k)].name == blade->source_layer_name;
+        if (!same) {
+            k = -1;
+            for (std::size_t q = 0; q < layers.size(); ++q)
+                if (layers[q].name == blade->source_layer_name) k = static_cast<int>(q);
+            notes << (k >= 0 ? QString("the design layer \"%1\" is layer %2 of the open design (saved: %3)")
+                                   .arg(QString::fromStdString(blade->source_layer_name))
+                                   .arg(k)
+                                   .arg(blade->source_layer)
+                             : QString("the design layer \"%1\" (index %2) is not in the open design: the layer combo keeps %3")
+                                   .arg(QString::fromStdString(blade->source_layer_name))
+                                   .arg(blade->source_layer)
+                                   .arg(layer_combo_->currentText()));
+        }
+        if (k >= 0) source_layer_ = k;
+        layer_ = blade->layer;
+        syncing_ = true;
+        if (k >= 0) layer_combo_->setCurrentIndex(k);
+        syncing_ = false;
+        layerTaken();
+    } else {
+        notes << "the run has no BladeGen layer (its section was given directly): the Blade page keeps the current blade; "
+                 "the saved section is used for this run";
+    }
+    // 3. the pages
+    applySettings(rec.settings);
+    if (rec.chord_nominal && rec.solidity_nominal) {  // the nominal values the user gave; the factor is the layer's
+        chord_->setValue(*rec.chord_nominal);
+        solidity_->setValue(*rec.solidity_nominal);
+        if (blade) try {
+                (void)T::loaded_nominal_chord(rec, layer_, ev_);
+            } catch (const std::exception& e) {
+                notes << QString("the nominal chord: %1").arg(e.what());
+            }
+    } else {
+        notes << "the run has no nominal chord and solidity: the Cascade page keeps its own";
+    }
+    // 4. the section the run took: rebuilt from the layer and compared bit for bit, else the saved one
+    std::optional<CaseInput> input;
+    if (!layer_mode) {
+        const T::BladeSection* sec = blade ? section() : nullptr;
+        if (!sec || !T::same_section(*sec, rec.section)) {
+            if (blade)
+                notes << (sec ? QString("the section rebuilt from the saved layer differs from the saved section: the saved "
+                                        "section is used (until the blade is edited)")
+                              : QString("the saved layer gives no section (%1): the saved section is used").arg(section_error_));
+            section_ = rec.section;
+            section_error_.clear();
+        }
+        input = CaseInput{*section_, std::nullopt};
+    } else {
+        const T::StreamSurfaceBlade* b = streamBlade();
+        if (!b) notes << QString("layer mode: the blade cannot be placed on the open design's stream surface: %1").arg(stream_error_);
+        else if (!rec.stream || !T::same_stream_blade(*rec.stream, *b))
+            notes << "layer mode: the open design places the layer differently from the saved run (another design?): the "
+                     "saved solution cannot be checked against it";
+        else input = CaseInput{rec.section, *b};
+    }
+    // 5. the pages give the saved settings exactly (else Run would solve another case)
+    {
+        QStringList diff;
+        differences(T::case_settings_json(rec.settings), T::case_settings_json(settings()), "", diff);
+        if (!diff.isEmpty())
+            notes << "the pages do not give these saved settings exactly (Run solves the pages' values): " + diff.join("; ");
+    }
+    // 6. the case of the saved settings and the saved solution on it (no solve)
+    std::optional<T::Case> c;
+    std::optional<T::RunResult> r;
+    if (input) {
+        try {
+            c = input->stream ? T::build_case(rec.settings, *input->stream) : T::build_case(rec.settings, input->section);
+        } catch (const std::exception& e) {
+            notes << QString("the saved inputs do not build a case: %1").arg(e.what());
+        }
+    }
+    const QString sol_path = QDir(dir).filePath(T::kRunSolutionFile);
+    if (c) {
+        if (!QFileInfo::exists(sol_path)) {
+            notes << "solution.json is missing: the solution was not saved; press Run";
+        } else {
+            try {
+                r = T::read_run_solution(sol_path.toStdString(), *c);
+            } catch (const std::exception& e) {
+                notes << QString("the solution was not restored: %1").arg(e.what());
+            }
+        }
+    }
+    QApplication::restoreOverrideCursor();
+    // 7. the run state and the plots
+    run_settings_ = rec.settings;
+    run_record_ = rec;
+    run_case_ = c;
+    result_ = r;
+    records_ = r ? r->records : std::vector<T::PassRecord>{};
+    no_solution_note_ = r ? QString() : QString("the saved solution was not restored (see the load report): press Run");
+    log_->clear();
+    log_->appendPlainText(QString("loaded run %1").arg(dir));
+    for (const QString& n : notes) log_->appendPlainText("  " + n);
+    if (r) {
+        report_->setText(QString::fromStdString(T::format_run_report(*r)));
+        run_status_->setText(QString("loaded from %1: %2, %3 passes (no solve)").arg(dir, QString::fromStdString(r->status)).arg(r->iterations));
+        updateLivePlot(true);
+        if (r->solution) openPostWindows();
+    } else {
+        report_->setText("loaded inputs only: " + no_solution_note_);
+        run_status_->setText(QString("loaded the inputs of %1: no solution").arg(dir));
+        updateLivePlot(false);
+    }
+    redrawContours();
+    redrawLoading();
+    redrawBoundaryLayer();
+    status_->setText(run_status_->text());
+    if (family_->currentIndex() == 2) schedulePreview();
+    else generateMesh();
+    notes.prepend(r ? QString("loaded: the inputs and the solution of %1").arg(dir) : QString("loaded: the inputs of %1").arg(dir));
+    return true;
+}
+
+bool TurbolenzaWindow::loadOlderRun(const QString& dir, QStringList& notes)
+{
+    T::SummaryInputs in;
+    try {
+        in = T::read_run_summary_inputs(QDir(dir).filePath("run_summary.json").toStdString());
+    } catch (const std::exception& e) {
+        notes << QString("run_summary.json refused: %1").arg(e.what());
+        return false;
+    }
+    std::vector<T::PassRecord> history;
+    QString history_note;
+    const QString hist = QDir(dir).filePath("convergence_history.csv");
+    if (QFileInfo::exists(hist)) {
+        try {
+            history = T::read_convergence_history(hist.toStdString());
+        } catch (const std::exception& e) {
+            history_note = QString("convergence_history.csv refused: %1").arg(e.what());
+        }
+    } else {
+        history_note = "convergence_history.csv is missing: no residual history";
+    }
+    applySettings(in.settings, &in.present);
+    // the summary's chord and solidity are the solver's: the nominal page values only where the factor is exactly 1
+    auto present = [&](const char* k) { return std::find(in.present.begin(), in.present.end(), k) != in.present.end(); };
+    if (present("chord") && present("solidity")) {
+        double factor = std::numeric_limits<double>::quiet_NaN();
+        try {
+            factor = nominalChord().factor;
+        } catch (const std::exception&) {
+        }
+        if (in.settings.stream_surface == T::StreamSurfaceKind::Layer) {
+            notes << "layer mode: the summary's chord and solidity are the placed blade's; the Cascade page keeps its own";
+        } else if (factor == 1.0) {
+            chord_->setValue(in.settings.chord);
+            solidity_->setValue(in.settings.solidity);
+        } else {
+            notes << QString("the summary holds the solver's (corrected) chord %1 m and solidity %2, the current blade's factor is "
+                             "%3: the nominal values cannot be told apart, the Cascade page keeps its own")
+                         .arg(in.settings.chord, 0, 'g', 17)
+                         .arg(in.settings.solidity, 0, 'g', 17)
+                         .arg(factor, 0, 'g', 17);
+        }
+    }
+    for (const std::string& n : in.notes) notes << QString::fromStdString(n);
+    if (!history_note.isEmpty()) notes << history_note;
+    notes << "the Blade page keeps the current blade: check it is the run's before pressing Run";
+    run_settings_ = settings();
+    run_record_.reset();
+    run_case_.reset();
+    result_.reset();
+    records_ = history;
+    no_solution_note_ = "solution fields not saved by this version: press Run";
+    log_->clear();
+    log_->appendPlainText(QString("loaded the inputs of the older run %1 (%2)").arg(dir, QString::fromStdString(in.status)));
+    for (const QString& n : notes) log_->appendPlainText("  " + n);
+    report_->setText(QString("loaded the inputs of an older run (%1, status %2):\n%3").arg(dir, QString::fromStdString(in.status), notes.join("\n")));
+    updateLivePlot(false);
+    residuals_->setBadge({QString("%1 passes of the older run %2 (its history only): %3").arg(history.size()).arg(dir, no_solution_note_), 1});
+    residuals_->update();
+    redrawContours();
+    redrawLoading();
+    redrawBoundaryLayer();
+    run_status_->setText(QString("loaded the inputs of %1: %2").arg(dir, no_solution_note_));
+    status_->setText(run_status_->text());
+    if (family_->currentIndex() == 2) schedulePreview();
+    else generateMesh();
+    notes.prepend(QString("loaded the inputs of the older run %1: %2 inputs restored").arg(dir).arg(in.present.size()));
+    return true;
+}
 // ── self-test ────────────────────────────────────────────────────────────────
 
 const char* TurbolenzaWindow::readoutMismatch()
@@ -1151,7 +1429,98 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     };
     show();
     QApplication::processEvents();
-    // 0. the window opens on the Dunavant NACA 65-(12A10)10 preset, the combo on "Mid"
+    auto wait_run = [this](int code, const char* what) -> int {
+        QElapsedTimer t;
+        t.start();
+        while (running() || (ch_ && !ch_->done)) {
+            QApplication::processEvents(QEventLoop::AllEvents, 50);
+            if (t.elapsed() > 600000) {
+                stopRun();
+                std::fprintf(stderr, "turbolenza self-test: %s took more than 10 minutes\n", what);
+                return code;
+            }
+        }
+        QApplication::processEvents();
+        return 0;
+    };
+    auto settle_mesh = [this] {
+        QElapsedTimer t;
+        t.start();
+        while ((previewBusy() || !gen_button_->isEnabled()) && t.elapsed() < 120000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    };
+    // the result without the clock (wall / CPU / start time): what a second solve of the same case must reproduce
+    auto without_clock = [](const T::RunResult& r) {
+        nlohmann::json j = T::run_result_json(r);
+        std::function<void(nlohmann::json&)> strip = [&](nlohmann::json& x) {
+            if (x.is_object()) {
+                for (const char* k : {"runtime", "started", "wall_time_s", "fixed_exit_wall_time_s", "kutta_wall_time_s"})
+                    if (x.contains(k)) x[k] = nullptr;
+                for (auto it = x.begin(); it != x.end(); ++it) strip(it.value());
+            } else if (x.is_array()) {
+                for (auto& y : x) strip(y);
+            }
+        };
+        strip(j);
+        return j.dump();
+    };
+    // not in v1: "show grid" on the contours is the drawn solution's own grid, every passage copy, under the markers
+    auto grid_overlay = [this]() -> const char* {
+        showContours();
+        contour_grid_->setChecked(true);
+        QApplication::processEvents();
+        if (!result_ || !result_->solution) return "no solution for the grid overlay";
+        const T::Grid& g = result_->solution->grid;
+        const auto& series = contour_plot_->series();
+        int at = -1, marker = -1;
+        for (int k = 0; k < series.size(); ++k) {
+            if (series[k].name == Tl::kGridLegend) at = k;
+            if (series[k].name == Tl::kStagnationLegend || series[k].name == Tl::kRearLegend) marker = marker < 0 ? k : marker;
+        }
+        if (at < 0) return "the contour plot has no grid overlay with show grid on";
+        if (marker >= 0 && marker < at) return "the grid overlay is drawn over the stagnation / Kutta markers";
+        const int nm = g.n_m(), ne = g.n_eta(), per = nm * (ne + 1) + ne * (nm + 1);
+        const auto& pts = series[at].pts;
+        if (pts.size() != 3 * per) return "the grid overlay is not every station and eta line of the 3 passage copies";
+        const double pitch = g.boundaries.periodic_translation.y;
+        for (int k = -1; k <= 1; ++k)
+            for (int i = 0; i < nm; ++i)
+                for (int j = 0; j < ne; ++j) {
+                    const QPointF& p = pts[(k + 1) * per + i * (ne + 1) + j];
+                    if (p.x() != g.node_m(i, j) || p.y() != g.node_y(i, j) + k * pitch) return "the grid overlay is not the solution's grid";
+                }
+        const int f0 = contour_field_->currentIndex();
+        contour_field_->setCurrentIndex(1 - f0);
+        bool kept = false;
+        for (const auto& s : contour_plot_->series()) kept = kept || s.name == Tl::kGridLegend;
+        contour_field_->setCurrentIndex(f0);
+        if (!contour_grid_->isChecked() || !kept) return "the grid overlay did not stay on when the field changed";
+        std::printf("turbolenza self-test: show grid: %d x %d nodes x 3 copies, the solution's grid at beta_out %.4f deg\n", nm, ne,
+                    result_->solution->exit_angle * kDeg);
+        return nullptr;
+    };
+    // not in v1: load what was just saved, the solution and the pages exactly the run's
+    // pages changed before a load (the load must set them back): a solver, a cascade, an H-grid and a BL control
+    auto perturb = [this] {
+        case_name_->setText("changed before the load");
+        beta1_->setValue(beta1_->value() + 1.0);
+        max_rho_->setValue(max_rho_->value() + 1);
+        tol_k_->setText("0.001");
+        hg_kx_->setValue(hg_kx_->value() - 0.01);
+        bl_omega_->setValue(bl_omega_->value() * 0.5);
+    };
+    auto reload = [&](const QString& from, int code) -> int {
+        const std::string saved = T::run_result_json(*result_).dump();
+        const std::string saved_settings = T::case_settings_json(run_settings_).dump();
+        perturb();
+        QString rep;
+        if (!loadRun(from, &rep)) return fail(("the saved run was not loaded: " + rep.toStdString()).c_str(), code);
+        settle_mesh();
+        if (!result_ || T::run_result_json(*result_).dump() != saved) return fail("the loaded solution is not the saved one", code);
+        if (T::case_settings_json(settings()).dump() != saved_settings) return fail("the pages after the load do not give the run's settings", code);
+        if (const char* why = readoutMismatch()) return fail(why, code);
+        std::printf("turbolenza self-test: reloaded %s: %s\n", qPrintable(from), qPrintable(QString(rep).replace('\n', " | ")));
+        return 0;
+    };    // 0. the window opens on the Dunavant NACA 65-(12A10)10 preset, the combo on "Mid"
     {
         const auto preset = Design::dunavant_naca65_12a10_layer();
         if (layer_.name != preset.name || layer_.method != preset.method || !layer_.fitted_to
@@ -1278,6 +1647,49 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     res_win_->close();
     QApplication::processEvents();
     if (residuals_->window() != this) return fail("the residual plot did not return to the Run page", 35);
+    // 5b. not in v1: the contours' show grid (Aungier), with the readout and the markers still the run's
+    if (const char* why = grid_overlay()) return fail(why, 63);
+    if (const char* why = readoutMismatch()) return fail(why, 63);
+    // 5c. not in v1: load the run just saved (inputs on the pages, the solution without a solve), then Run it again
+    {
+        const std::string saved = T::run_result_json(*result_).dump();
+        const std::string saved_settings = T::case_settings_json(run_settings_).dump();
+        const std::size_t saved_passes = result_->records.size();
+        perturb();  // the load must set the pages
+        QString rep;
+        if (!loadRun(dir, &rep)) return fail(("the saved run was not loaded: " + rep.toStdString()).c_str(), 64);
+        settle_mesh();
+        std::printf("turbolenza self-test: load report: %s\n", qPrintable(QString(rep).replace('\n', " | ")));
+        if (!result_ || T::run_result_json(*result_).dump() != saved) return fail("the loaded solution is not the saved one", 64);
+        if (T::case_settings_json(settings()).dump() != saved_settings) return fail("the pages after the load do not give the run's settings", 64);
+        if (case_name_->text() == "changed before the load") return fail("the load did not set the case name", 64);
+        if (const char* why = readoutMismatch()) return fail(why, 64);
+        if (const char* why = grid_overlay()) return fail(why, 64);
+        const std::string loaded = without_clock(*result_);
+        startRun();
+        if (!running()) return fail("the solve of the loaded run did not start", 65);
+        if (const int code = wait_run(65, "the solve of the loaded run")) return code;
+        if (!result_ || without_clock(*result_) != loaded)
+            return fail("Run after the load does not reproduce the saved run (the clock aside)", 65);
+        std::printf("turbolenza self-test: load then Run reproduces the saved run: %zu passes\n", result_->records.size());
+        // an older folder: export_run's files only (no case.json, no solution.json)
+        const QString odir = QDir(dir).filePath("older");
+        QDir().mkpath(odir);
+        for (const char* name : {"run_summary.json", "convergence_history.csv"}) {
+            QFile::remove(QDir(odir).filePath(name));
+            if (!QFile::copy(QDir(dir).filePath(name), QDir(odir).filePath(name))) return fail("the older folder cannot be made", 66);
+        }
+        QString orep;
+        if (!loadRun(odir, &orep)) return fail(("the older run was not loaded: " + orep.toStdString()).c_str(), 66);
+        settle_mesh();
+        std::printf("turbolenza self-test: older run report: %s\n", qPrintable(QString(orep).replace('\n', " | ")));
+        if (result_ || records_.size() != saved_passes || !orep.contains("solution") || !orep.contains("blade"))
+            return fail("the older run did not restore its history only, with the notes on the blade and the solution", 66);
+
+        // back to the saved run for the next steps
+        if (!loadRun(dir, &rep) || !result_) return fail("the saved run was not loaded again", 64);
+        settle_mesh();
+    }
     // 6. the boundary layer (one way) on the same case, solved to convergence: its window and files
     showPage(kSolver);
     viscous_->setChecked(true);
@@ -1347,6 +1759,8 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     for (const char* name :
          {"bl_suction.csv", "bl_pressure.csv", "bl_history.csv", "bl_H.png", "bl_H_f.png", "bl_history_change.png"})
         if (!QFileInfo(QDir(vdir).filePath(name)).exists()) return fail((std::string("missing: ") + name).c_str(), 41);
+    if (const int code = reload(vdir, 68)) return code;  // the boundary layer's run loaded again
+    if (!result_->viscous || !bl_win_ || !bl_win_->isVisible()) return fail("the loaded viscous run has no boundary layer window", 68);
     viscous_->setChecked(false);
     // 6. not in v1: the Mid layer on its stream surface, a rotating row (rpm for beta1 about kappa_LE), its mesh
     showPage(kCascade);
@@ -1452,6 +1866,17 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
                 result_->converged ? "converged" : result_->error.c_str(), result_->hgrid->mesh_rebuilds);
     grab().save(dir + "/tl_run_hgrid.png");
     if (const char* why = readoutMismatch()) return fail(why, 62);
+    // 7c. not in v1: show grid stayed on through the runs; on the H-grid it is the rebuilt mesh at the final beta_out
+    if (!contour_grid_->isChecked()) return fail("show grid did not stay on between runs", 67);
+    if (const char* why = grid_overlay()) return fail(why, 67);
+    if (mesh_case_ && mesh_case_->grid.node_y.same_shape(result_->solution->grid.node_y) &&
+        result_->solution->exit_angle != mesh_case_->exit_angle_start) {
+        if (mesh_case_->grid.node_y.v == result_->solution->grid.node_y.v)
+            return fail("the H-grid overlay is the Mesh page's preview, not the solution's rebuilt mesh", 67);
+        std::printf("turbolenza self-test: H-grid overlay at beta_out %.4f deg, the preview at %.4f deg: different meshes\n",
+                    result_->solution->exit_angle * kDeg, mesh_case_->exit_angle_start * kDeg);
+    }
+    if (const char* why = readoutMismatch()) return fail(why, 67);
     {
         const QString hdir = QDir(dir).filePath("hgrid");
         QDir().mkpath(hdir);
@@ -1463,6 +1888,9 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
         }
         for (const auto& f : hfiles)
             if (!QFileInfo(f).exists() || QFileInfo(f).size() == 0) return fail(("missing or empty: " + f.toStdString()).c_str(), 56);
+        if (const int code = reload(hdir, 69)) return code;  // the H-grid run loaded again: its grid is the rebuilt mesh
+        if (!result_->hgrid) return fail("the loaded H-grid run has no H-grid data", 69);
+        if (const char* why = grid_overlay()) return fail(why, 69);
     }
     family_->setCurrentIndex(0);
     std::printf("turbolenza self-test OK: %lld + %lld files in %s\n", static_cast<long long>(files.size()),

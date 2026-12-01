@@ -381,7 +381,7 @@ QVector<InfoLine> indicatorReadout(const T::RunSummary& s)
 }
 
 void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int bands, bool isolines, const QString& title,
-                  const T::ViscousData* layers, const T::RunSummary* summary)
+                  const T::ViscousData* layers, const T::RunSummary* summary, bool grid)
 {
     const T::Field& v = f == ContourField::Mach ? s.mach : s.pressure;
     const auto& g = s.grid;
@@ -453,6 +453,23 @@ void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int b
                                      xc == d.separation_x_c ? "separation" : "laminar separation", 7.0, 2.0};
             }
         }
+    }
+    if (grid) {  // not in v1: the solution's own grid on every passage copy (k = -1, 0, 1 as the contours), before the
+                 // markers so they stay on top
+        QVector<QPointF> pts;
+        const int nm = g.n_m(), ne = g.n_eta();
+        for (int k = -1; k <= 1; ++k) {
+            const double dy = k * pitch;
+            for (int i = 0; i < nm; ++i) {
+                for (int j = 0; j < ne; ++j) pts << QPointF(g.node_m(i, j), g.node_y(i, j) + dy);
+                pts << QPointF(kNaN, kNaN);
+            }
+            for (int j = 0; j < ne; ++j) {
+                for (int i = 0; i < nm; ++i) pts << QPointF(g.node_m(i, j), g.node_y(i, j) + dy);
+                pts << QPointF(kNaN, kNaN);
+            }
+        }
+        series << line(kGridLegend, pts, QColor(0, 0, 0, 80), 0.5, Qt::SolidLine, false);
     }
     bool legend = false;
     if (summary) {  // not in v1: the stagnation point on every blade copy, the Kutta station's two wall nodes

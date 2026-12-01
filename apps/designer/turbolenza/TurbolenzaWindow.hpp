@@ -20,6 +20,15 @@
 //                              separate windows after a run; "Save results..."; Mesh study:
 //                              beta_out, Mesh study: blade loading (after a mesh study)
 //
+// Not in v1: "Load run..." (File menu and the Post-processing page, next to "Save results...") reads a saved run
+// folder.  A folder saved by this version holds case.json and solution.json (RunFile.hpp) beside export_run's files:
+// every input page is set from case.json (the blade from its BladeGen layer, the nominal chord from the saved nominal
+// values and the rebuilt factor, every solver, grid, H-grid, BL and TE setting), the case is rebuilt (build_case) and
+// the saved solution is shown without a solve (its grid rebuilt and checked against the saved nodes); Run solves the
+// same case again.  An older folder (run_summary.json, convergence_history.csv only) restores the inputs it holds and
+// the residual history, and says what it could not restore (the blade, the solution).  The contour window's "show
+// grid" overlays the drawn solution's own grid.
+//
 // The window holds no numerics: it fills CaseSettings, calls section_from_layer (BladeGen ->
 // BladeSection), make_cascade, build_case and run_case, and draws.  The solve runs on a worker
 // thread; Stop sets run_case's cancel flag.  The residual plot is ONE widget fed by the one record
@@ -33,6 +42,7 @@
 #include "turbolenza/BladeGenSource.hpp"
 #include "turbolenza/Case.hpp"
 #include "turbolenza/MeshStudy.hpp"
+#include "turbolenza/RunFile.hpp"
 
 #include <QFutureWatcher>
 #include <QMainWindow>
@@ -103,8 +113,12 @@ public:
     [[nodiscard]] bool studyRunning() const { return study_worker_.joinable(); }
     /// write_mesh_study + the PNGs of the mesh-study plots into dir; the files written.
     QStringList saveStudy(const QString& dir, bool overwrite);
-    /// export_run + the PNGs of the post-processing plots into dir; the files written.
+    /// export_run + the PNGs of the post-processing plots into dir; the files written.  Not in v1: also case.json and
+    /// solution.json (export_run_state), what "Load run" reads.
     QStringList saveResults(const QString& dir, bool overwrite);
+    /// Not in v1: loads the run saved in dir (see the file comment).  Returns false when nothing could be loaded (the
+    /// window is then unchanged); `report` gets what was restored and what was not (every note).
+    bool loadRun(const QString& dir, QString* report = nullptr);
     /// --turbolenza-self-test: Mid layer, very_coarse mesh, a `passes`-pass solve, post-processing
     /// views and the saved results in dir; then the same case with the one-way boundary layer to
     /// convergence, its window and files in dir/viscous.  0 when everything worked.
@@ -188,6 +202,14 @@ private:
     void setP0FromReynolds();          ///< Cascade page: Pt from a reference chord Reynolds number
     [[nodiscard]] bool referenceCase() const;  ///< the case of Aungier's Fig. 5-15 (beta1 45, M1 0.65, sigma 1, stagger 33)
     void saveDialog();
+    void loadDialog();
+    bool loadSavedRun(const QString& dir, QStringList& notes);
+    bool loadOlderRun(const QString& dir, QStringList& notes);
+    /// The pages from s (every field, or only the keys of `only`, case_settings_json's names; the chord and the
+    /// solidity are the caller's: they are nominal on the page).  No preview per control (syncing_).
+    void applySettings(const BladeGen::Turbolenza::CaseSettings& s, const std::vector<std::string>* only = nullptr);
+    /// The record of the run being started (the settings, the section, the nominal chord, the layer copy).
+    [[nodiscard]] BladeGen::Turbolenza::RunCaseRecord runRecord(const BladeGen::Turbolenza::CaseSettings& st, const CaseInput& in) const;
     void redrawContours();
     /// self-test: why the contour readout / the markers are not those of result_ (null: they are)
     const char* readoutMismatch();
@@ -223,6 +245,8 @@ private:
     std::optional<BladeGen::Turbolenza::Case> run_case_;
     std::optional<BladeGen::Turbolenza::RunResult> result_;
     BladeGen::Turbolenza::CaseSettings run_settings_;
+    std::optional<BladeGen::Turbolenza::RunCaseRecord> run_record_;  ///< not in v1: case.json of the run (saveResults)
+    QString no_solution_note_;  ///< not in v1: why there is no solution to draw (a loaded older run), empty: none yet
     QTimer* poll_ = nullptr;
     qint64 last_plot_ms_ = 0;
 
@@ -325,6 +349,7 @@ private:
     QCheckBox *loading_inviscid_ = nullptr, *loading_dunavant_ = nullptr, *loading_fig56_ = nullptr, *loading_fig57_ = nullptr,
               *bl_overlay_ = nullptr, *contour_bl_ = nullptr;
     QCheckBox* isolines_ = nullptr;
+    QCheckBox* contour_grid_ = nullptr;  ///< not in v1: overlay the drawn solution's grid (default off)
     QSpinBox* bands_ = nullptr;
 
     // mesh study

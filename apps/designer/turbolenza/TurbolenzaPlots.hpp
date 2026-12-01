@@ -58,12 +58,16 @@ enum class ContourField { Pressure, Mach };
 /// summary (not in v1): the run's summary of THIS solution: the diffusion indicators as a readout box (each with its
 /// guideline, OK / EXCEEDED in text and colour), the LE stagnation point and the Kutta (rear) station as markers with
 /// legend entries; null: none.
+/// grid (not in v1): the solution's own grid s.grid (Aungier: at the solution's exit angle; ENIGMAgrid H-grid: the
+/// rebuilt mesh at its final beta_out, hgrid_display_grid) drawn over the contours of every passage copy, thin and
+/// semi-transparent, under the markers and the readout (series kGridLegend, one line per station and per eta line).
 void drawContours(PlotWidget* w, const T::SolutionData& s, ContourField f, int bands, bool isolines, const QString& title,
-                  const T::ViscousData* layers = nullptr, const T::RunSummary* summary = nullptr);
+                  const T::ViscousData* layers = nullptr, const T::RunSummary* summary = nullptr, bool grid = false);
 /// The readout box's lines of a summary (exposed for the self-test).
 [[nodiscard]] QVector<InfoLine> indicatorReadout(const T::RunSummary& s);
 inline const QString kStagnationLegend = "LE stagnation point";
 inline const QString kRearLegend = "Kutta station (rear stagnation, by construction)";
+inline const QString kGridLegend = "solution grid";
 
 enum class LoadingQuantity { Mach, Pressure, DunavantS };
 /// Optional overlays of the blade-loading plot.

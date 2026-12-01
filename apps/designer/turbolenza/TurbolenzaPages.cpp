@@ -7,6 +7,7 @@
 #include "turbolenza/Cascade.hpp"
 #include "turbolenza/Grid.hpp"
 #include "turbolenza/HGridMesh.hpp"
+#include "turbolenza/RunFileBladeGen.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -34,6 +35,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -1506,6 +1508,174 @@ T::CaseSettings TurbolenzaWindow::settings() const
     return s;
 }
 
+namespace {
+
+/// The shortest text that reads back as v (a tolerance field: the value of a saved run, exactly).
+QString exactText(double v)
+{
+    if (std::isnan(v)) return "nan";
+    for (int p = 1; p <= 17; ++p) {
+        const QString t = QString::number(v, 'g', p);
+        bool ok = false;
+        if (t.toDouble(&ok) == v && ok) return t;
+    }
+    return QString::number(v, 'g', 17);
+}
+
+}  // namespace
+
+void TurbolenzaWindow::applySettings(const T::CaseSettings& s, const std::vector<std::string>* only)
+{
+    auto want = [only](const char* key) { return !only || std::find(only->begin(), only->end(), key) != only->end(); };
+    syncing_ = true;  // no preview per control; the caller rebuilds once
+    if (want("case_name")) case_name_->setText(QString::fromStdString(s.case_name));
+    if (want("solver_mode")) mode_->setCurrentIndex(s.solver_mode == T::SolverMode::FixedExit ? 1 : 0);
+    if (want("fixed_exit_angle_deg")) {
+        fixed_is_kappa_->setChecked(!s.fixed_exit_angle_deg);
+        if (s.fixed_exit_angle_deg) fixed_angle_->setValue(*s.fixed_exit_angle_deg);
+    }
+    if (want("gamma")) gamma_->setValue(s.gamma);
+    if (want("gas_constant")) gas_r_->setValue(s.gas_constant);
+    if (want("inlet_total_pressure")) pt_->setValue(s.inlet_total_pressure);
+    if (want("inlet_total_temperature")) tt_->setValue(s.inlet_total_temperature);
+    if (want("stream_surface")) surface_->setCurrentIndex(s.stream_surface == T::StreamSurfaceKind::Layer ? 1 : 0);
+    if (want("row")) row_->setCurrentIndex(s.row == T::RowMotion::Rotating ? 1 : 0);
+    if (want("rpm")) rpm_->setValue(s.rpm);
+    if (want("inlet_absolute_flow_angle_deg")) alpha1_->setValue(s.inlet_absolute_flow_angle_deg);
+    if (want("inlet_absolute_mach")) mach_abs_->setValue(s.inlet_absolute_mach);
+    if (want("stagger_deg")) stagger_->setValue(s.stagger_deg);
+    if (want("inlet_mach")) {
+        mach_given_->setChecked(s.inlet_mach.has_value());
+        if (s.inlet_mach) mach1_->setValue(*s.inlet_mach);
+    }
+    if (want("inlet_flow_angle_deg")) beta1_->setValue(s.inlet_flow_angle_deg);
+    if (want("mass_flow_per_depth_override")) {
+        mdot_given_->setChecked(s.mass_flow_per_depth_override.has_value());
+        if (s.mass_flow_per_depth_override) mdot_->setValue(*s.mass_flow_per_depth_override);
+    }
+    // the grid family first (its slot sets the level box), then the level box (its slot keeps the family)
+    if (want("grid_family") && want("grid_level"))
+        family_->setCurrentIndex(s.grid_family == T::GridFamily::EnigmaHGrid ? 2 : s.grid_level ? 0 : 1);
+    else if (want("grid_family") && s.grid_family == T::GridFamily::EnigmaHGrid)
+        family_->setCurrentIndex(2);
+    if (want("grid_level")) {
+        if (s.grid_level) level_->setCurrentText(QString::fromStdString(*s.grid_level));
+        else level_->setCurrentIndex(static_cast<int>(T::kGridLevels.size()));
+    }
+    if (want("n_passage") && s.n_passage) n_passage_->setValue(*s.n_passage);
+    if (want("n_eta") && s.n_eta) n_eta_->setValue(*s.n_eta);
+    if (want("edge_nodes")) edge_nodes_->setCurrentIndex(s.edge_nodes == T::EdgeNodes::Touching ? 1 : 0);
+    {  // the H-grid: every knob (case.json), or the ones the older summary holds (the others keep the page's)
+        T::HGridSettings h;  // the page's knobs as settings() reads them
+        h.layout = hg_layout_->currentIndex() == 1 ? T::HGridLayout::Touching : T::HGridLayout::Inside;
+        h.upstream_nodes = hg_up_->value();
+        h.blade_nodes = hg_blade_->value();
+        h.downstream_nodes = hg_down_->value();
+        h.across_nodes = hg_across_->value();
+        h.aft_nodes = hg_aft_->value();
+        h.le_cell = hg_le_->value();
+        h.te_cell = hg_te_->value();
+        h.wall_cell = hg_wall_->value();
+        h.first_x = hg_fx_->value();
+        h.first_cell = hg_fcell_->value();
+        h.first_transition = hg_ftr_->value();
+        h.last_transition = hg_ltr_->value();
+        h.kutta_x = hg_kx_->value();
+        h.kutta_cell = hg_kcell_->value();
+        h.level = hg_level_->value();
+        h.refinement_ratio = hg_ratio_->value();
+        const T::HGridSettings& g = s.hgrid;
+        auto take = [&](const char* key, auto& to, const auto& from) {
+            if (!only || want(key)) to = from;
+        };
+        take("hgrid.layout", h.layout, g.layout);
+        take("hgrid.upstream_nodes", h.upstream_nodes, g.upstream_nodes);
+        take("hgrid.blade_nodes", h.blade_nodes, g.blade_nodes);
+        take("hgrid.downstream_nodes", h.downstream_nodes, g.downstream_nodes);
+        take("hgrid.across_nodes", h.across_nodes, g.across_nodes);
+        take("hgrid.aft_nodes", h.aft_nodes, g.aft_nodes);
+        take("hgrid.le_cell", h.le_cell, g.le_cell);
+        take("hgrid.te_cell", h.te_cell, g.te_cell);
+        take("hgrid.wall_cell", h.wall_cell, g.wall_cell);
+        take("hgrid.first_x", h.first_x, g.first_x);
+        take("hgrid.first_cell", h.first_cell, g.first_cell);
+        take("hgrid.first_transition", h.first_transition, g.first_transition);
+        take("hgrid.last_transition", h.last_transition, g.last_transition);
+        take("hgrid.kutta_x", h.kutta_x, g.kutta_x);
+        take("hgrid.kutta_cell", h.kutta_cell, g.kutta_cell);
+        take("hgrid.level", h.level, g.level);
+        take("hgrid.refinement_ratio", h.refinement_ratio, g.refinement_ratio);
+        setHGridControls(h);  // (the page has no control for samples: settings() gives the default)
+    }
+    if (want("upstream_extension_chords")) ext_up_->setValue(s.upstream_extension_chords);
+    if (want("downstream_extension_chords")) ext_down_->setValue(s.downstream_extension_chords);
+    if (want("density_tolerance")) tol_rho_->setText(exactText(s.density_tolerance));
+    if (want("velocity_tolerance")) {
+        vel_is_rho_->setChecked(!s.velocity_tolerance);
+        if (s.velocity_tolerance) tol_w_->setText(exactText(*s.velocity_tolerance));
+    }
+    if (want("max_density_iterations")) max_rho_->setValue(s.max_density_iterations);
+    if (want("density_relaxation")) lambda_rho_->setValue(s.density_relaxation);
+    if (want("stop_at_sonic")) stop_sonic_->setChecked(s.stop_at_sonic);
+    if (want("kutta_tolerance")) tol_k_->setText(exactText(s.kutta_tolerance));
+    if (want("max_kutta_iterations")) max_k_->setValue(s.max_kutta_iterations);
+    if (want("kutta_relaxation")) lambda_k_->setValue(s.kutta_relaxation);
+    if (want("te_condition") && s.te_condition == T::TeCondition::GostelowFairing) kutta_form_->setCurrentIndex(2);
+    else if (want("kutta_form")) kutta_form_->setCurrentIndex(s.kutta_form == T::KuttaForm::Averaged ? 1 : 0);
+    else if (want("te_condition") && kutta_form_->currentIndex() == 2) kutta_form_->setCurrentIndex(0);
+    if (want("gostelow")) {
+        gostelow_x0_->setValue(s.gostelow.fairing.x0);
+        gostelow_method_->setCurrentIndex(s.gostelow.fairing.method == T::TangentMethod::ForwardLine ? 1 : 0);
+        gostelow_h_->setValue(s.gostelow.fairing.half_width);
+    }
+    if (want("initial_exit_angle_mode")) exit_start_->setCurrentIndex(s.initial_exit_angle_mode == T::ExitAngleStart::Manual ? 1 : 0);
+    if (want("initial_exit_angle_deg") && s.initial_exit_angle_deg) exit_start_deg_->setValue(*s.initial_exit_angle_deg);
+    if (want("threads")) threads_->setValue(s.threads);
+    if (want("linear_solver")) linear_->setCurrentIndex(s.linear_solver == T::LinearSolverKind::Pardiso ? 1 : 0);
+    if (want("measure_runtime")) measure_->setChecked(s.measure_runtime);
+    if (want("viscous")) viscous_->setChecked(s.viscous);
+    if (want("bl_coupling")) bl_coupling_->setCurrentIndex(s.bl_coupling == T::BlCoupling::TwoWay ? 1 : 0);
+    if (want("laminar_cf_form")) bl_cf_->setCurrentIndex(s.laminar_cf_form == T::LaminarCfForm::Axial2003AsPrinted ? 1 : 0);
+    if (want("wake_model")) bl_wake_->setCurrentIndex(s.wake_model == T::WakeModel::Marched ? 1 : 0);
+    if (want("bl_relaxation")) bl_omega_->setValue(s.bl_relaxation);
+    if (want("bl_tolerance")) bl_tol_->setText(exactText(s.bl_tolerance));
+    if (want("max_bl_iterations")) bl_max_->setValue(s.max_bl_iterations);
+    if (want("transition_re_theta")) bl_re_tr_->setValue(s.transition_re_theta);
+    if (want("separation_hk")) bl_hk_->setValue(s.separation_hk);
+    syncing_ = false;
+    updateSolverEnabled();
+    updateRowEnabled();
+    mach1_->setEnabled(!rotatingRow() && mach_given_->isChecked());
+    mdot_->setEnabled(mdot_given_->isChecked());
+    cascade_.reset();
+    stream_.reset();
+    stream_error_.clear();
+    mesh_case_.reset();
+}
+
+T::RunCaseRecord TurbolenzaWindow::runRecord(const T::CaseSettings& st, const CaseInput& in) const
+{
+    T::RunCaseRecord r;
+    r.settings = st;
+    r.section = in.stream ? in.stream->section : in.section;
+    if (in.stream) r.stream = T::stream_blade_record(*in.stream);
+    try {  // the Cascade page's nominal values (the solver's chord and solidity are derived from them)
+        const T::NominalChord nc = nominalChord();
+        r.chord_nominal = nc.chord_nominal;
+        r.solidity_nominal = nc.solidity_nominal;
+        r.chord_factor = nc.factor;
+    } catch (const std::exception&) {
+    }
+    T::BladeRecord b;
+    b.layer = layer_;
+    b.source_layer = source_layer_;
+    if (source_layer_ >= 0 && source_layer_ < static_cast<int>(s_.design.layers.size()))
+        b.source_layer_name = s_.design.layers[static_cast<std::size_t>(source_layer_)].name;
+    b.design = in.stream ? Design::to_json(s_.design) : nlohmann::json(nullptr);
+    r.blade = T::blade_record_json(b);
+    return r;
+}
+
 // ── Run and post-processing pages ────────────────────────────────────────────
 
 QWidget* TurbolenzaWindow::runPage()
@@ -1558,7 +1728,11 @@ QWidget* TurbolenzaWindow::postPage()
     auto* bload = new QPushButton("Blade loading", w);
     auto* bbl = new QPushButton("Boundary layer", w);
     auto* bsave = new QPushButton("Save results...", w);
-    for (auto* b : {bres, bcon, bload, bbl, bsave}) row->addWidget(b);
+    auto* bopen = new QPushButton("Load run...", w);  // not in v1: a saved run folder (case.json + solution.json)
+    bopen->setToolTip("Load a saved run folder: its inputs on every page and its solution in the plots (no solve); Run "
+                      "solves the same case again. An older folder (run_summary.json only) restores its inputs and "
+                      "residual history.");
+    for (auto* b : {bres, bcon, bload, bbl, bsave, bopen}) row->addWidget(b);
     row->addStretch(1);
     v->addLayout(row);
     connect(bres, &QPushButton::clicked, this, [this] { showResiduals(); });
@@ -1566,6 +1740,7 @@ QWidget* TurbolenzaWindow::postPage()
     connect(bload, &QPushButton::clicked, this, [this] { showLoading(); });
     connect(bbl, &QPushButton::clicked, this, [this] { showBoundaryLayer(); });
     connect(bsave, &QPushButton::clicked, this, [this] { saveDialog(); });
+    connect(bopen, &QPushButton::clicked, this, [this] { loadDialog(); });
     report_ = new QLabel("no run yet", w);
     QFont mono("Consolas");
     mono.setStyleHint(QFont::Monospace);

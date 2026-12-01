@@ -208,6 +208,24 @@
 //     outlet not downstream of the TE split; no split point (section 2); a wall that does not advance in m'
 //     (section 3); a fold (section 5).  The exceptions of the modules used propagate with their own
 //     messages.
+//
+// ---- 6. A fixed column (BladeGen port, not in ENIGMAgrid 0864a8a) ---------------------------------------------
+//
+// TURBOlenza's general solver compares the two wall speeds of one column (the Kutta condition, Aungier 2003
+// Eq. 5-34) and wants that column at the same m' on every refinement level.  With HGridOptions::station set to
+// an m' strictly between the splits (S_x < station < T_x), the meridional law of section 4 is two Vinokur laws
+// with exact end cells (math.spacing VinokurExactCells), joined at the station:
+//     LE split -> station:  blade_nodes - station_nodes + 1 nodes over station - S_x, cells s_le and s_K;
+//     station -> TE split:  station_nodes nodes over T_x - station,                   cells s_K and s_te;
+// s_K = station_cell c (a step in m', like s_le and s_te).  The targets of both walls are the same m'_k, so the
+// column i_station = i_le + blade_nodes - station_nodes holds one node of each wall at m' = station (each the root
+// of x(t) - station on its wall, to the tolerance of section 4); every other rule of sections 3 to 5 holds
+// unchanged (the validity of section 3 needs only increasing targets).  Only the meridional law takes a station
+// (the arc-length law has no common m' on the two walls).  Refused (std::invalid_argument, "hgrid:"): a station
+// that is not finite or not strictly inside (S_x, T_x), station_nodes < 3 or above blade_nodes - 2 (each law needs
+// at least one interior node), a station_cell that is not finite and > 0, s_le + s_K not below station - S_x or
+// s_K + s_te not below T_x - station, the arc-length law.  Without a station (the default) the grid is
+// ENIGMAgrid's, bit for bit.
 #pragma once
 
 #include <optional>
@@ -245,6 +263,10 @@ struct HGridOptions {
     std::optional<double> inlet;  // m' (x) of the inlet line; default: the LE point's m' minus one chord
     std::optional<double> outlet;  // m' (x) of the outlet line; default: the TE point's m' plus one chord
     bool allow_folded = false;     // return a fill with non-positive cells instead of throwing (section 5)
+    // section 6 (BladeGen port): a column fixed at m' = station; empty: one law (ENIGMAgrid's)
+    std::optional<double> station;
+    int station_nodes = 0;         // wall nodes from the station to the TE split, both included (>= 3)
+    double station_cell = 0.0;     // the m' step on both sides of the station, a fraction of the chord
 };
 
 /// The passage grid and what it was built from (header).
@@ -260,6 +282,7 @@ struct HGrid {
     double chord = 0.0;           // |TE - LE| of the section, the unit of le_cell and te_cell
     double inlet = 0.0;           // the inlet and outlet positions used
     double outlet = 0.0;
+    int i_station = -1;           // section 6: i of the fixed column (-1 without a station)
 };
 
 /// The H-grid of the passage above the blade (header).  Throws as stated in the conventions.

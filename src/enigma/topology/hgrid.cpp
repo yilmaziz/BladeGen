@@ -207,9 +207,43 @@ std::vector<Vec2> meridional_nodes(const CurveChain2& wall, int n, double s_le, 
     return nodes;
 }
 
+// header §6 (BladeGen port): the points of the wall at the m' targets of two laws joined at the station.
+std::vector<Vec2> station_nodes(const CurveChain2& wall, const HGridOptions& o, double s_le, double s_te,
+                                double s_k, const char* name) {
+    const double tn = static_cast<double>(wall.piece_count());
+    const Vec2 a = wall.position(0.0), b = wall.position(tn);
+    const double xk = *o.station;
+    require(a[0] < xk && xk < b[0], "the station m' = " + number(xk) + " is not strictly between the splits of " +
+                                        name + " (" + number(a[0]) + ", " + number(b[0]) + ")");
+    const double l1 = xk - a[0], l2 = b[0] - xk;
+    require(s_le + s_k < l1, "s_le + s_K (" + number(s_le) + " + " + number(s_k) +
+                                 ") is not below the m' length " + number(l1) + " from the LE split to the station");
+    require(s_k + s_te < l2, "s_K + s_te (" + number(s_k) + " + " + number(s_te) +
+                                 ") is not below the m' length " + number(l2) + " from the station to the TE split");
+    const int n2 = o.station_nodes, n1 = o.blade_nodes - n2 + 1;
+    const std::vector<double> u1 = math::vinokur_exact_cells(n1, l1, s_le, s_k);
+    const std::vector<double> u2 = math::vinokur_exact_cells(n2, l2, s_k, s_te);
+    std::vector<double> target(static_cast<std::size_t>(o.blade_nodes));
+    for (int k = 0; k < n1; ++k) target[static_cast<std::size_t>(k)] = a[0] + u1[static_cast<std::size_t>(k)] * l1;
+    target[static_cast<std::size_t>(n1 - 1)] = xk;
+    for (int k = 1; k < n2; ++k)
+        target[static_cast<std::size_t>(n1 - 1 + k)] = xk + u2[static_cast<std::size_t>(k)] * l2;
+    std::vector<Vec2> nodes(target.size());
+    nodes.front() = a;
+    nodes.back() = b;
+    double t0 = 0.0;
+    for (std::size_t k = 1; k + 1 < nodes.size(); ++k) {
+        const double x = target[k];
+        t0 = math::brent_root([&](double t) { return wall.position(t)[0] - x; }, t0, tn, kRootTol).x;
+        nodes[k] = wall.position(t0);
+    }
+    return nodes;
+}
+
 std::vector<Vec2> wall_nodes(const CurveChain2& wall, const HGridOptions& o, double s_le, double s_te,
-                             const char* name) {
+                             const char* name, double s_k = 0.0) {
     check_advances(wall, name);
+    if (o.station) return station_nodes(wall, o, s_le, s_te, s_k, name);
     const bool by_arc = o.wall_law == WallLaw::ArcLength;
     const double tn = static_cast<double>(wall.piece_count());
     const double length = by_arc ? wall.length(kHGridArcTol) : wall.position(tn)[0] - wall.position(0.0)[0];
@@ -235,6 +269,15 @@ void check_options(const HGridOptions& o) {
         require(std::isfinite(cells[k]) && cells[k] > 0.0,
                 std::string(name[k]) + " must be finite and > 0, got " + number(cells[k]));
     require(o.wall_law == WallLaw::Meridional || o.wall_law == WallLaw::ArcLength, "unknown wall_law");
+    if (o.station) {  // header §6 (BladeGen port)
+        require(std::isfinite(*o.station), "the station must be finite, got " + number(*o.station));
+        require(o.wall_law == WallLaw::Meridional,
+                "a station needs the meridional wall law (the arc-length law has no common m' on both walls)");
+        require(o.station_nodes >= 3 && o.station_nodes <= o.blade_nodes - 2,
+                "station_nodes must lie in [3, blade_nodes - 2], got " + to_string(o.station_nodes));
+        require(std::isfinite(o.station_cell) && o.station_cell > 0.0,
+                "station_cell must be finite and > 0, got " + number(o.station_cell));
+    }
     require(2.0 * o.wall_cell < 1.0,
             "2 wall_cell must be below 1 (the inlet line), got wall_cell = " + number(o.wall_cell));
     for (const double a : {o.inlet_angle, o.outlet_angle})
@@ -294,8 +337,9 @@ HGrid build_hgrid(const geometry::PlaneSection& section, const HGridOptions& opt
     require(finite(in) && finite(out), "a periodic line's end point is not finite");
     const std::vector<Vec2> up = periodic_line(le, in, options.upstream_nodes, s_le, "the LE");
     const std::vector<Vec2> down = periodic_line(te, out, options.downstream_nodes, s_te, "the TE");
-    const std::vector<Vec2> wall_lo = wall_nodes(walls.jmin, options, s_le, s_te, "wall_jmin");
-    const std::vector<Vec2> wall_hi = wall_nodes(walls.jmax, options, s_le, s_te, "wall_jmax");
+    const double s_k = options.station_cell * chord;  // header §6 (BladeGen port); unused without a station
+    const std::vector<Vec2> wall_lo = wall_nodes(walls.jmin, options, s_le, s_te, "wall_jmin", s_k);
+    const std::vector<Vec2> wall_hi = wall_nodes(walls.jmax, options, s_le, s_te, "wall_jmax", s_k);
 
     const int i_le = options.upstream_nodes - 1;
     const int i_te = i_le + options.blade_nodes - 1;
@@ -346,8 +390,9 @@ HGrid build_hgrid(const geometry::PlaneSection& section, const HGridOptions& opt
         patch.transform = shift;
         grid.add_patch(patch);
     }
-    return HGrid{std::move(grid),       std::move(report),     i_le,  i_te,  le,    te,
-                 std::move(walls.jmin), std::move(walls.jmax), chord, inlet, outlet};
+    const int i_station = options.station ? i_te - options.station_nodes + 1 : -1;  // header §6 (BladeGen port)
+    return HGrid{std::move(grid),       std::move(report),     i_le,  i_te,   le,       te,
+                 std::move(walls.jmin), std::move(walls.jmax), chord, inlet, outlet, i_station};
 }
 
 }  // namespace enigma::topology

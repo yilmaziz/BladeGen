@@ -46,4 +46,7 @@ executable per module, registered with ctest as `enigma.<module>`.
 
 ## Changes made here (not in ENIGMAgrid)
 
-None in this commit.
+Listed in the files themselves, marked "BladeGen port":
+
+- `topology/hgrid.hpp`, `topology/hgrid.cpp`: section 6, a fixed column (`HGridOptions::station`,
+  `station_nodes`, `station_cell`; `HGrid::i_station`).  Without a station the grid is ENIGMAgrid's, bit for bit.

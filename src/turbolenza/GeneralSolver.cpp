@@ -317,6 +317,31 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
                                                kutta_form_name(it.kutta_form)));
     const int limit = config.kutta ? std::min(it.max_density_iterations, it.max_kutta_iterations) : it.max_density_iterations;
 
+    // a mesh that follows the discharge angle (see the header): the operator of the current angle, replaced
+    // before a pass at another angle; the node count, the inlet / outlet nodes and the TE tags must not change
+    double mesh_angle = exit0;
+    auto follow = [&](double angle) {
+        if (!config.exit_mesh || angle == mesh_angle) return;
+        std::shared_ptr<const GeneralOperator> next = config.exit_mesh(angle);
+        if (!next) throw GeneralOperatorError("exit_mesh returned no operator");
+        if (next->n_nodes() != c.op->n_nodes())
+            throw GeneralOperatorError(std::format("the mesh at beta_out = {:.6f} deg has {} nodes, the current one {}: an "
+                                                   "exit rebuild moves nodes, it does not add or remove them",
+                                                   detail::degrees(angle), next->n_nodes(), c.op->n_nodes()));
+        if (next->segment_nodes(SegmentKind::Inlet) != c.inlet || next->segment_nodes(SegmentKind::Outlet) != c.outlet)
+            throw GeneralOperatorError("the rebuilt mesh changes the inlet or outlet nodes");
+        std::optional<GeneralTrailingEdge> te;
+        if (config.kutta) {
+            te = general_trailing_edge(*next);
+            if (te->suction != c.te->suction || te->pressure != c.te->pressure)
+                throw GeneralOperatorError("the rebuilt mesh moves the trailing-edge tags to other nodes");
+        }
+        c.op = std::move(next);
+        c.source = c.op->rotation_source(c.omega);
+        c.te = te;
+        mesh_angle = angle;
+    };
+
     std::vector<double> rho(z(op->n_nodes()));
     for (int g = 0; g < op->n_nodes(); ++g) rho[z(g)] = state_at(c, g, 0.0).density;  // Aungier's first guess
 
@@ -325,9 +350,14 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
     std::optional<PassState> previous;
     double beta = exit0;
     auto evaluate = [&](const std::vector<double>& density, double angle, int index, bool final) {
+        if (config.cancel && config.cancel->load())
+            throw GeneralCancelledError(std::format("the run was cancelled after {} pass(es)", index),
+                                        previous ? make_solution(c, *previous, history, passes, false, index, inlet_angle)
+                                                 : nullptr);
+        follow(angle);
         PassState p = density_pass(c, density, angle);
         if (c.te) {
-            p.kutta = general_kutta(*op, *c.te, p.W_m, p.W);
+            p.kutta = general_kutta(*c.op, *c.te, p.W_m, p.W);
             if (config.kutta) {
                 ExitAngleCorrection corr;
                 corr.delta_tan = p.kutta->delta_tan;
@@ -352,6 +382,7 @@ GeneralSolution solve_general(std::shared_ptr<const GeneralOperator> op, const G
         r.inlet_mass_flow_error = p.inlet_error;
         r.outlet_mass_flow_error = p.outlet_error;
         passes.push_back(r);
+        if (config.on_pass) config.on_pass(r);
         history.kutta_pass.push_back(config.kutta ? index : 0);
         history.density_change.push_back(r.density_change);
         history.velocity_change.push_back(r.velocity_change);

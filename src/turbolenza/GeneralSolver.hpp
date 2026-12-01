@@ -37,6 +37,21 @@
 /// enthalpy I + (omega r)^2 / 2 at every node's r.  RotationSense::AlongTheta takes omega = +angular_speed
 /// (angular_speed is then omega_book itself).  r and b are plain per-node inputs of the mesh (the
 /// quasi-3D loop will give r(m), b(m) of each stream sheet).
+///
+/// A mesh that follows the discharge angle (not in v1; GeneralConfig::exit_mesh, empty by default: the mesh is
+/// fixed and the solve is the one above, bit for bit).  Aungier's grid turns its exit extension to the current
+/// beta_out (Grid.hpp rebuild_exit) so that the downstream side lines run along the flow; a general mesh can do the
+/// same.  With exit_mesh set, the operator passed in is the mesh at exit_angle_guess_deg, and before every pass at
+/// an angle beta other than the current mesh's, the operator is replaced by exit_mesh(beta) (the final evaluation
+/// included, so the solution's op is the mesh at its exit angle).  Every field carries over node by node: the
+/// density of pass n is pass n + 1's input at the same node index, and the velocity change compares the same
+/// indices.  So the new mesh must keep the node count, the inlet and outlet node lists and the trailing-edge tags
+/// (GeneralOperatorError otherwise); only node positions may change.  The source, the inlet / outlet node lists and
+/// the trailing-edge geometry are recomputed on the new mesh.
+///
+/// Observation and cancellation (not in v1; empty / null by default, no effect on the numbers): on_pass is called
+/// with every pass record (the final evaluation included), and a set `cancel` is polled before every pass; a
+/// cancelled solve throws GeneralCancelledError with the last completed pass.
 #pragma once
 
 #include "turbolenza/Config.hpp"
@@ -44,6 +59,8 @@
 #include "turbolenza/GeneralOperator.hpp"
 #include "turbolenza/LinearSolver.hpp"
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -57,6 +74,8 @@ enum class RotationSense { AgainstTheta, AlongTheta };
 /// omega in the +theta sense of the operator for the user's angular speed (see the file comment).
 [[nodiscard]] double theta_angular_speed(double angular_speed, RotationSense sense) noexcept;
 
+struct GeneralPass;
+
 struct GeneralConfig
 {
     FlowConditions flow;           ///< inlet Mach, angle, totals; exit_angle_guess_deg = beta_out(0) (or the fixed angle)
@@ -67,6 +86,10 @@ struct GeneralConfig
     std::optional<double> mass_flow_per_depth;  ///< kg/(m s); needed for a rotating row, else from the inlet Mach
     LinearSolverKind linear_solver = LinearSolverKind::SparseLU;
     int threads = 1;
+    /// The mesh at a discharge angle [rad] (see the file comment); empty: the mesh is fixed (default, bit for bit).
+    std::function<std::shared_ptr<const GeneralOperator>(double exit_angle)> exit_mesh;
+    std::function<void(const GeneralPass&)> on_pass;  ///< every pass record; empty: none
+    const std::atomic<bool>* cancel = nullptr;                ///< polled before every pass; null: never cancelled
 };
 
 /// The numbers of one pass.
@@ -121,6 +144,13 @@ public:
     {
     }
     std::shared_ptr<const GeneralSolution> solution;
+};
+
+/// The solve was cancelled (GeneralConfig::cancel) before a pass; solution: the last completed pass (or null).
+class GeneralCancelledError : public GeneralSolverError
+{
+public:
+    using GeneralSolverError::GeneralSolverError;
 };
 
 /// The trailing-edge nodes from the mesh tags (GeneralOperatorError unless exactly one suction and one

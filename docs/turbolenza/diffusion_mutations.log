@@ -2,6 +2,7 @@
 # Each: the source edited, test_turbolenza rebuilt (MSVC release, /W4 /WX), bin\test_turbolenza.exe [diffusion] run, the source restored.
 # Round 1 at 8981660; round 2 at 9f065e9, after the two tests added for M7 / M8 (M6's first form left an unused
 # capture, a /WX build failure, so it ran again as '- 0.0 * W_theta dm').
+# Summary: round 1: 9 killed (M1, M2, M3, M4a-c, M5, M9, M10), M6 a build failure, M7 and M8 SURVIVED; round 2: M6, M7, M8 killed.
 
 ## round 1
 M1 DF sign (- |dW_theta| term)

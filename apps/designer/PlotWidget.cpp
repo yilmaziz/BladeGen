@@ -467,12 +467,12 @@ void PlotWidget::paintEvent(QPaintEvent*)
             }
         }
     }
-    // info box (top left, inside the plot): one coloured line each
+    // info box (bottom left, inside the plot, clear of the legend at the top right): one coloured line each
     if (!info_.isEmpty()) {
         int w = 0;
         for (const auto& l : info_) w = std::max(w, fm.horizontalAdvance(l.text));
-        const int lh = fm.height();
-        const QRect box(r.left() + 6, r.top() + 6, w + 12, lh * static_cast<int>(info_.size()) + 8);
+        const int lh = fm.height(), bh = lh * static_cast<int>(info_.size()) + 8;
+        const QRect box(r.left() + 6, r.bottom() - bh - 6, w + 12, bh);
         p.setPen(QPen(QColor(150, 150, 150), 0));
         p.setBrush(QColor(255, 255, 255, 235));
         p.drawRect(box);

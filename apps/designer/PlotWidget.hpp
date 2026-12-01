@@ -56,7 +56,7 @@ struct Fill
     QColor color;
 };
 
-/// One line of the info box (drawn inside the plot, top left; e.g. a readout of derived values).
+/// One line of the info box (drawn inside the plot, bottom left; e.g. a readout of derived values).
 struct InfoLine
 {
     QString text;

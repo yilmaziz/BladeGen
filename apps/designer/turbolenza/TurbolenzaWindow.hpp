@@ -240,6 +240,13 @@ private:
     QString stream_error_;
 
     // mesh page
+    QComboBox* family_ = nullptr;  ///< Aungier standard levels / Aungier explicit / ENIGMAgrid H-grid (general solver)
+    QGroupBox* aungier_box_ = nullptr;
+    QGroupBox* hgrid_box_ = nullptr;
+    QSpinBox *hg_up_ = nullptr, *hg_blade_ = nullptr, *hg_down_ = nullptr, *hg_across_ = nullptr, *hg_aft_ = nullptr;
+    QSpinBox* hg_level_ = nullptr;
+    QDoubleSpinBox *hg_le_ = nullptr, *hg_te_ = nullptr, *hg_wall_ = nullptr, *hg_kx_ = nullptr, *hg_kcell_ = nullptr;
+    QDoubleSpinBox* hg_ratio_ = nullptr;
     QComboBox* level_ = nullptr;
     QComboBox* edge_nodes_ = nullptr;  ///< first / last blade nodes: inside (default) or touching (experiment)
     QSpinBox *n_passage_ = nullptr, *n_eta_ = nullptr;
@@ -295,6 +302,8 @@ private:
     std::vector<BladeGen::Turbolenza::PassRecord> study_records_;  ///< the current level's history
     qint64 study_plot_ms_ = 0;
     std::vector<QCheckBox*> study_check_;  ///< one per kGridLevels entry
+    QComboBox* study_family_ = nullptr;    ///< the study's grid family: Aungier standard levels / ENIGMAgrid H-grid levels
+    QSpinBox* study_hlevels_ = nullptr;    ///< H-grid: the number of levels L0 .. L<n-1>
     QPushButton *study_run_ = nullptr, *study_stop_ = nullptr, *study_save_ = nullptr;
     QLabel* study_status_ = nullptr;
     QTableWidget* study_table_ = nullptr;

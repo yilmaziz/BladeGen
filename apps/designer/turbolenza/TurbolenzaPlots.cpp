@@ -180,12 +180,12 @@ void drawVelocityTriangle(PlotWidget* w, const T::VelocityTriangle& t)
     w->commit(true);
 }
 
-void drawGrid(PlotWidget* w, const T::Grid& g)
+void drawGrid(PlotWidget* w, const T::Grid& g, int kutta_i)
 {
     const int nm = g.n_m(), ne = g.n_eta();
-    QVector<QPointF> st, eta, edge;
+    QVector<QPointF> st, eta, edge, kutta;
     for (int i = 0; i < nm; ++i) {
-        auto& dst = (i == g.first_blade_i || i == g.last_blade_i) ? edge : st;
+        auto& dst = i == kutta_i ? kutta : (i == g.first_blade_i || i == g.last_blade_i) ? edge : st;
         for (int j = 0; j < ne; ++j) dst << QPointF(g.node_m(i, j), g.node_y(i, j));
         dst << QPointF(kNaN, kNaN);
     }
@@ -196,7 +196,9 @@ void drawGrid(PlotWidget* w, const T::Grid& g)
     QVector<Fill> fills;
     QVector<Series> series = {line("stations (constant m)", st, QColor(70, 110, 170), 0.8),
                               line("eta lines", eta, QColor(40, 40, 40), 0.8),
-                              line("first / last blade station", edge, QColor(220, 0, 0), 2.0)};
+                              line(kutta_i >= 0 ? "LE / TE split columns" : "first / last blade station", edge,
+                                   QColor(220, 0, 0), 2.0)};
+    if (kutta_i >= 0) series << line("Kutta column", kutta, QColor(0, 150, 0), 2.4);
     for (int k = 0; k <= 1; ++k) {
         const QPolygonF b = bladeOutline(g.boundaries, k);
         fills.push_back({b, QColor(215, 215, 215)});
@@ -218,12 +220,20 @@ void drawGrid(PlotWidget* w, const T::Grid& g)
                 markers << m;
             }
     }
-    w->setTitle(QString("Grid %1 x %2 (stations x eta), blade stations %3 .. %4%5")
-                    .arg(nm)
-                    .arg(ne)
-                    .arg(g.first_blade_i)
-                    .arg(g.last_blade_i)
-                    .arg(g.touching() ? ", touching LE / TE stations (experiment)" : ""));
+    if (kutta_i >= 0)
+        w->setTitle(QString("ENIGMAgrid H-grid %1 x %2 (i x j), LE split %3, Kutta column %4, TE split %5")
+                        .arg(nm)
+                        .arg(ne)
+                        .arg(g.first_blade_i)
+                        .arg(kutta_i)
+                        .arg(g.last_blade_i));
+    else
+        w->setTitle(QString("Grid %1 x %2 (stations x eta), blade stations %3 .. %4%5")
+                        .arg(nm)
+                        .arg(ne)
+                        .arg(g.first_blade_i)
+                        .arg(g.last_blade_i)
+                        .arg(g.touching() ? ", touching LE / TE stations (experiment)" : ""));
     w->setLabels("m / c (axial)", "y / c (tangential)");
     w->proportional = true;
     w->setFills(fills);

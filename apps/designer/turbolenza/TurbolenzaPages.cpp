@@ -728,8 +728,24 @@ QWidget* TurbolenzaWindow::meshPage()
     auto* v = new QVBoxLayout(left);
     v->addWidget(help("The (m, η) grid of one passage (Aungier 2003 Secs. 5.2, 5.3): constant Δm and Δη; the first and "
                       "last blade stations lie inside the passage, one node on each surface (Fig. 5-5). A standard "
-                      "level is chosen from the geometry; an explicit n_passage must be admissible.", left));
-    auto* g = new QGroupBox("Grid", left);
+                      "level is chosen from the geometry; an explicit n_passage must be admissible. The ENIGMAgrid "
+                      "H-grid family (not Aungier's) is solved by the general solver, its Kutta condition at the fixed "
+                      "column x_K.", left));
+    // not in v1: the grid family; the ENIGMAgrid H-grid runs the general solver (Case.hpp GridFamily)
+    auto* fam = new QGroupBox("Grid family", left);
+    auto* ff = new QFormLayout(fam);
+    family_ = new QComboBox(fam);
+    family_->addItem("Aungier (m, η) grid: standard levels");
+    family_->addItem("Aungier (m, η) grid: explicit n_passage x n_eta");
+    family_->addItem("ENIGMAgrid H-grid (general solver)");
+    family_->setToolTip("Aungier: the sheared (m, η) grid and the Aungier solver (unchanged). ENIGMAgrid H-grid: the "
+                        "H-grid ported from ENIGMAgrid (planar cascade), clustered, with the Kutta column at the fixed "
+                        "x_K on every level; run_case then uses the general solver, and the downstream periodic lines "
+                        "follow β_out during the Kutta loop. Inviscid, wall-speed Kutta, planar and stationary only.");
+    ff->addRow("family", family_);
+    v->addWidget(fam);
+    auto* g = new QGroupBox("Aungier grid", left);
+    aungier_box_ = g;
     auto* f = new QFormLayout(g);
     level_ = new QComboBox(g);
     for (const char* l : T::kGridLevels) level_->addItem(l);
@@ -757,9 +773,55 @@ QWidget* TurbolenzaWindow::meshPage()
     f->addRow("First / last blade nodes", edge_nodes_);
     f->addRow("n_passage (cells LE -> TE)", n_passage_);
     f->addRow("n_eta (nodes across)", n_eta_);
-    f->addRow("upstream extension", ext_up_);
-    f->addRow("downstream extension", ext_down_);
+    ff->addRow("upstream extension", ext_up_);
+    ff->addRow("downstream extension", ext_down_);
     v->addWidget(g);
+    // the ENIGMAgrid H-grid's knobs (HGridMesh.hpp HGridSettings, level 0; the level scales them)
+    const T::HGridSettings hd;
+    hgrid_box_ = new QGroupBox("ENIGMAgrid H-grid", left);
+    auto* hf = new QFormLayout(hgrid_box_);
+    auto ispin = [&](int lo, int hi, int value) {
+        auto* sp = new QSpinBox(hgrid_box_);
+        sp->setRange(lo, hi);
+        sp->setValue(value);
+        sp->setKeyboardTracking(false);
+        return sp;
+    };
+    hg_up_ = ispin(3, 2000, hd.upstream_nodes);
+    hg_blade_ = ispin(6, 5000, hd.blade_nodes);
+    hg_down_ = ispin(3, 2000, hd.downstream_nodes);
+    hg_across_ = ispin(4, 2000, hd.across_nodes);
+    hg_aft_ = ispin(3, 1000, hd.aft_nodes);
+    hg_level_ = ispin(0, 8, hd.level);
+    hg_le_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
+    hg_te_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
+    hg_wall_ = dspin(hgrid_box_, 1e-6, 0.49, 6, 0.001, "pitch");
+    hg_kx_ = dspin(hgrid_box_, 0.001, 0.999, 4, 0.005);
+    hg_kcell_ = dspin(hgrid_box_, 1e-6, 0.5, 6, 0.0005, "c");
+    hg_ratio_ = dspin(hgrid_box_, 1.01, 4.0, 4, 0.05);
+    hg_le_->setValue(hd.le_cell);
+    hg_te_->setValue(hd.te_cell);
+    hg_wall_->setValue(hd.wall_cell);
+    hg_kx_->setValue(hd.kutta_x_c);
+    hg_kcell_->setValue(hd.kutta_cell);
+    hg_ratio_->setValue(hd.refinement_ratio);
+    hg_kx_->setToolTip("x_K: the Kutta column at the fraction x_K of the LE -> TE chord (its axial position m'_K = LE_x + "
+                       "x_K (TE_x - LE_x)); the Kutta condition is equal wall speeds at that column, on every level");
+    hg_aft_->setToolTip("blade nodes from the Kutta column to the TE split, both included (of the blade nodes)");
+    hg_level_->setToolTip("refinement level k: every count of cells times r^k, every cell size / r^k; x_K fixed");
+    hf->addRow("upstream nodes (inlet -> LE split)", hg_up_);
+    hf->addRow("blade nodes (LE split -> TE split)", hg_blade_);
+    hf->addRow("of these, Kutta column -> TE split", hg_aft_);
+    hf->addRow("downstream nodes (TE split -> outlet)", hg_down_);
+    hf->addRow("across nodes (j)", hg_across_);
+    hf->addRow("LE cell (m' step)", hg_le_);
+    hf->addRow("TE cell (m' step)", hg_te_);
+    hf->addRow("wall cell (across)", hg_wall_);
+    hf->addRow("Kutta column x_K (x/c)", hg_kx_);
+    hf->addRow("Kutta column cell (m' step)", hg_kcell_);
+    hf->addRow("refinement level k", hg_level_);
+    hf->addRow("refinement ratio r", hg_ratio_);
+    v->addWidget(hgrid_box_);
     auto* gen = new QPushButton("Generate mesh", left);
     gen_button_ = gen;
     v->addWidget(gen);
@@ -777,11 +839,33 @@ QWidget* TurbolenzaWindow::meshPage()
         const bool ex = level_->currentIndex() == static_cast<int>(T::kGridLevels.size());
         n_passage_->setEnabled(ex);
         n_eta_->setEnabled(ex);
+        if (family_->currentIndex() != 2) {  // the family follows the level box (standard / explicit)
+            const QSignalBlocker block(family_);
+            family_->setCurrentIndex(ex ? 1 : 0);
+        }
+        mesh_case_.reset();
+    };
+    auto familyChanged = [this] {
+        const int k = family_->currentIndex();
+        const bool hgrid = k == 2;
+        aungier_box_->setEnabled(!hgrid);
+        hgrid_box_->setEnabled(hgrid);
+        if (!hgrid) {
+            const int explicit_index = static_cast<int>(T::kGridLevels.size());
+            if (k == 1 && level_->currentIndex() != explicit_index) level_->setCurrentIndex(explicit_index);
+            if (k == 0 && level_->currentIndex() == explicit_index) level_->setCurrentText("medium");
+        }
         mesh_case_.reset();
     };
     connect(level_, &QComboBox::currentIndexChanged, this, explicitGrid);
+    connect(family_, &QComboBox::currentIndexChanged, this, familyChanged);
+    for (auto* sp : {hg_up_, hg_blade_, hg_down_, hg_across_, hg_aft_, hg_level_})
+        connect(sp, &QSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
+    for (auto* sp : {hg_le_, hg_te_, hg_wall_, hg_kx_, hg_kcell_, hg_ratio_})
+        connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
     connect(edge_nodes_, &QComboBox::currentIndexChanged, this, [this] { mesh_case_.reset(); });
     explicitGrid();
+    familyChanged();
     for (auto* s : {n_passage_, n_eta_}) connect(s, &QSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
     for (auto* s : {ext_up_, ext_down_}) connect(s, &QDoubleSpinBox::valueChanged, this, [this] { mesh_case_.reset(); });
     connect(gen, &QPushButton::clicked, this, [this] { generateMesh(); });
@@ -852,6 +936,28 @@ void TurbolenzaWindow::meshFinished()
     mesh_case_ = std::move(j.c);
     const auto& c = *mesh_case_;
     const auto& gr = c.grid;
+    if (c.hgrid) {  // not in v1: the ENIGMAgrid H-grid (its display grid) and its summary
+        const auto& h = *c.hgrid;
+        Tl::drawGrid(grid_plot_, gr, h.i_kutta);
+        grid_plot_->setBadge({});
+        QString t = QString("<b>ENIGMAgrid H-grid %1 x %2 nodes</b> (i x j), level %3: LE split i = %4, Kutta column i = %5 "
+                            "(x/c of its wall nodes %6 / %7), TE split i = %8; least scaled Jacobian %9")
+                        .arg(h.ni)
+                        .arg(h.nj)
+                        .arg(h.level.level)
+                        .arg(h.i_le)
+                        .arg(h.i_kutta)
+                        .arg(h.kutta_x_c_lower, 0, 'f', 5)
+                        .arg(h.kutta_x_c_upper, 0, 'f', 5)
+                        .arg(h.i_te)
+                        .arg(h.min_scaled_jacobian, 0, 'g', 4);
+        t += "<br>The Kutta condition of the general solver is <b>equal wall speeds at the Kutta column</b>, not at the "
+             "trailing edge; the walls beyond it are meshed to the TE split.";
+        t += "<pre>" + QString::fromStdString(T::format_grid_summary(c)).toHtmlEscaped() + "</pre>";
+        mesh_info_->setText(t);
+        status_->setText(QString("H-grid %1 x %2").arg(h.ni).arg(h.nj));
+        return;
+    }
     Tl::drawGrid(grid_plot_, gr);
     grid_plot_->setBadge({});
     // the edge stations: which surface each wall node lies on, and where (x/c on the blade)
@@ -1154,6 +1260,20 @@ T::CaseSettings TurbolenzaWindow::settings() const
         s.n_eta = n_eta_->value();
     }
     s.edge_nodes = edge_nodes_->currentIndex() == 1 ? T::EdgeNodes::Touching : T::EdgeNodes::Inside;
+    // not in v1: the grid family and the H-grid's knobs
+    s.grid_family = family_->currentIndex() == 2 ? T::GridFamily::EnigmaHGrid : T::GridFamily::Aungier;
+    s.hgrid.upstream_nodes = hg_up_->value();
+    s.hgrid.blade_nodes = hg_blade_->value();
+    s.hgrid.downstream_nodes = hg_down_->value();
+    s.hgrid.across_nodes = hg_across_->value();
+    s.hgrid.aft_nodes = hg_aft_->value();
+    s.hgrid.le_cell = hg_le_->value();
+    s.hgrid.te_cell = hg_te_->value();
+    s.hgrid.wall_cell = hg_wall_->value();
+    s.hgrid.kutta_x_c = hg_kx_->value();
+    s.hgrid.kutta_cell = hg_kcell_->value();
+    s.hgrid.level = hg_level_->value();
+    s.hgrid.refinement_ratio = hg_ratio_->value();
     s.upstream_extension_chords = ext_up_->value();
     s.downstream_extension_chords = ext_down_->value();
     s.density_tolerance = sciValue(tol_rho_);
@@ -1269,13 +1389,33 @@ QWidget* TurbolenzaWindow::studyPage()
                       "n_passage x n_eta are not used. A level that fails is recorded and the study goes on.", w));
     auto* lg = new QGroupBox("Grid levels", w);
     auto* lh = new QHBoxLayout(lg);
+    // not in v1: the study's grid family
+    study_family_ = new QComboBox(lg);
+    study_family_->addItem("Aungier standard levels");
+    study_family_->addItem("ENIGMAgrid H-grid levels (general solver)");
+    study_family_->setToolTip("ENIGMAgrid H-grid: the Mesh page's H-grid knobs at levels L0 .. L<n-1> (every count of "
+                              "cells times r^k, every cell / r^k, x_K fixed); the dm/c column is then the Kutta column's "
+                              "m' step / c");
+    lh->addWidget(study_family_);
     for (const char* name : T::kGridLevels) {
         auto* c = new QCheckBox(name, lg);
         c->setChecked(true);
         lh->addWidget(c);
         study_check_.push_back(c);
     }
+    study_hlevels_ = new QSpinBox(lg);
+    study_hlevels_->setRange(1, 8);
+    study_hlevels_->setValue(4);
+    study_hlevels_->setPrefix("H-grid levels: ");
+    lh->addWidget(study_hlevels_);
     lh->addStretch(1);
+    auto studyFamily = [this] {
+        const bool hgrid = study_family_->currentIndex() == 1;
+        for (auto* c : study_check_) c->setEnabled(!hgrid);
+        study_hlevels_->setEnabled(hgrid);
+    };
+    connect(study_family_, &QComboBox::currentIndexChanged, this, studyFamily);
+    studyFamily();
     v->addWidget(lg);
     auto* br = new QHBoxLayout;
     study_run_ = new QPushButton("Run mesh study", w);
@@ -1294,7 +1434,8 @@ QWidget* TurbolenzaWindow::studyPage()
     connect(study_save_, &QPushButton::clicked, this, [this] { saveStudyDialog(); });
     auto* split = new QSplitter(Qt::Vertical, w);
     study_table_ = new QTableWidget(0, 8, split);
-    study_table_->setHorizontalHeaderLabels({"level", "n_m x n_eta", "dm/c", "passes", "status", "β_out [deg]", "max Mach", "wall time [s]"});
+    study_table_->setHorizontalHeaderLabels({"level", "n_m x n_eta", "dm/c (H-grid: Kutta cell/c)", "passes", "status", "β_out [deg]",
+                                             "max Mach", "wall time [s]"});
     study_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     study_table_->verticalHeader()->hide();
     study_table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);

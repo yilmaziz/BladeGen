@@ -37,7 +37,9 @@ inline const QColor kPressure(214, 39, 40);   // v1 PRESSURE_COLOR
 
 void drawProfile(PlotWidget* w, const BladeGen::Design::Section2D& s, const QString& title);
 void drawCascade(PlotWidget* w, const T::Cascade& c, double inlet_angle_deg);
-void drawGrid(PlotWidget* w, const T::Grid& g);
+/// kutta_i >= 0 (the ENIGMAgrid H-grid's display grid): that column is drawn as the Kutta column and the title names
+/// the H-grid's LE split / Kutta / TE split columns instead of Aungier's blade stations.
+void drawGrid(PlotWidget* w, const T::Grid& g, int kutta_i = -1);
 /// Not in v1: the stream sheet of a blade on its stream surface, r(m) / r_LE and b(m) / b(m_lo) against
 /// m / c on [m_lo, m_hi] (chords), the blade's LE (m = 0) and TE (m = m_te) marked.
 void drawStreamSheet(PlotWidget* w, const T::StreamSheet& sheet, double m_lo, double m_hi, double m_te);

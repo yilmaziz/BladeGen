@@ -475,8 +475,13 @@ void TurbolenzaWindow::startStudy()
 {
     if (running() || studyRunning()) return;
     std::vector<std::string> levels;
-    for (std::size_t k = 0; k < study_check_.size() && k < T::kGridLevels.size(); ++k)
-        if (study_check_[k]->isChecked()) levels.emplace_back(T::kGridLevels[k]);
+    const bool hgrid_study = study_family_ && study_family_->currentIndex() == 1;  // not in v1: the H-grid levels
+    if (hgrid_study) {
+        levels = T::hgrid_study_levels(study_hlevels_->value());
+    } else {
+        for (std::size_t k = 0; k < study_check_.size() && k < T::kGridLevels.size(); ++k)
+            if (study_check_[k]->isChecked()) levels.emplace_back(T::kGridLevels[k]);
+    }
     showPage(kStudy);
     if (levels.empty()) {
         study_status_->setText("check at least one grid level");
@@ -489,6 +494,7 @@ void TurbolenzaWindow::startStudy()
         return;
     }
     study_settings_ = settings();
+    study_settings_.grid_family = hgrid_study ? T::GridFamily::EnigmaHGrid : T::GridFamily::Aungier;
     study_ = T::MeshStudyResult{};
     study_records_.clear();
     study_level_.clear();
@@ -1334,6 +1340,48 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
     stack_->widget(kMesh)->grab().save(dir + "/tl_mesh_rotor.png");
     surface_->setCurrentIndex(0);
     row_->setCurrentIndex(0);
+    // 7. not in v1: the ENIGMAgrid H-grid family (the general solver): its mesh, a short solve, its files
+    showPage(kMesh);
+    family_->setCurrentIndex(2);
+    if (!generateMesh(true)) return fail(("the H-grid mesh failed: " + mesh_error_->text().toStdString()).c_str(), 51);
+    if (!mesh_case_ || !mesh_case_->hgrid) return fail("the H-grid case has no H-grid", 52);
+    std::printf("turbolenza self-test: H-grid %d x %d, Kutta column i = %d (x/c %.5f / %.5f)\n", mesh_case_->hgrid->ni,
+                mesh_case_->hgrid->nj, mesh_case_->hgrid->i_kutta, mesh_case_->hgrid->kutta_x_c_lower,
+                mesh_case_->hgrid->kutta_x_c_upper);
+    QApplication::processEvents();
+    stack_->widget(kMesh)->grab().save(dir + "/tl_mesh_hgrid.png");
+    showPage(kSolver);
+    max_rho_->setValue(passes);
+    max_k_->setValue(passes);
+    startRun();
+    if (!running()) return fail("the H-grid solve did not start", 53);
+    clock.restart();
+    while (running() || (ch_ && !ch_->done)) {
+        QApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (clock.elapsed() > 600000) {
+            stopRun();
+            return fail("the H-grid solve took more than 10 minutes", 54);
+        }
+    }
+    QApplication::processEvents();
+    if (!result_ || !result_->hgrid || !result_->solution || records_.empty())
+        return fail(("the H-grid run has no general-solver result: " + (result_ ? result_->error : std::string("no result"))).c_str(), 55);
+    std::printf("turbolenza self-test: H-grid run, %zu passes (%s), %d exit rebuilds\n", records_.size(),
+                result_->converged ? "converged" : result_->error.c_str(), result_->hgrid->mesh_rebuilds);
+    grab().save(dir + "/tl_run_hgrid.png");
+    {
+        const QString hdir = QDir(dir).filePath("hgrid");
+        QDir().mkpath(hdir);
+        QStringList hfiles;
+        try {
+            hfiles = saveResults(hdir, true);
+        } catch (const std::exception& e) {
+            return fail(e.what(), 56);
+        }
+        for (const auto& f : hfiles)
+            if (!QFileInfo(f).exists() || QFileInfo(f).size() == 0) return fail(("missing or empty: " + f.toStdString()).c_str(), 56);
+    }
+    family_->setCurrentIndex(0);
     std::printf("turbolenza self-test OK: %lld + %lld files in %s\n", static_cast<long long>(files.size()),
                 static_cast<long long>(vfiles.size()), qPrintable(dir));
     return 0;

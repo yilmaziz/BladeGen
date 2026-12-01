@@ -1380,10 +1380,12 @@ int TurbolenzaWindow::selfTest(const QString& dir, int passes)
         if (!one || !current || running()) return fail("the H-grid live preview did not build exactly once (or started a solve)", 58);
         const int b1 = meshBuilds();
         const double fx0 = hg_fx_->value();
+        const int series0 = static_cast<int>(grid_plot_->series().size());
         hg_fx_->setValue(0.995);  // above x_K: refused
         if (!settle()) return fail("the H-grid preview did not settle", 57);
         const bool kept = mesh_case_ && mesh_case_->hgrid && mesh_case_->settings.hgrid.first_x == fx0 &&
-                          mesh_error_->text().contains("out of order");
+                          mesh_error_->text().contains("out of order") && series0 > 0 &&
+                          static_cast<int>(grid_plot_->series().size()) == series0;  // the preview still drawn
         std::printf("turbolenza self-test: H-grid refused value: %d build(s), last mesh kept %s, message \"%s\"\n",
                     meshBuilds() - b1, kept ? "yes" : "NO", qPrintable(mesh_error_->text().left(120)));
         if (meshBuilds() != b1 + 1 || !kept || running()) return fail("a refused H-grid value did not keep the last mesh", 59);

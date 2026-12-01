@@ -287,6 +287,29 @@ TEST_CASE("hgrid inside: emery and herrig on L0 .. L3", "[turbolenza][hgrid][ins
     }
 }
 
+TEST_CASE("hgrid inside: the level counts (paired sqrt 2 rounding; touching unchanged)", "[turbolenza][hgrid][inside]")
+{
+    // 4 cells (the reviewer's aft count): inside 4, 6, 8, 12, 16, 24 (levels two apart exactly x 2); touching keeps
+    // round(4 r^k): 4, 6, 8, 11, 16, 23
+    const int inside[6] = {4, 6, 8, 12, 16, 24}, touching[6] = {4, 6, 8, 11, 16, 23};
+    for (int k = 0; k < 6; ++k) {
+        HGridSettings s;
+        s.upstream_nodes = 5;
+        s.aft_nodes = 5;
+        s.level = k;
+        CHECK(hgrid_level(s).upstream_nodes - 1 == inside[k]);
+        s.layout = HGridLayout::Touching;
+        CHECK(hgrid_level(s).upstream_nodes - 1 == touching[k]);
+        CHECK(hgrid_level(s).aft_nodes - 1 == touching[k]);
+    }
+    // a ratio whose square is not an integer: round((n0 - 1) r^k) on both layouts
+    HGridSettings s;
+    s.upstream_nodes = 5;
+    s.refinement_ratio = 1.5;
+    s.level = 3;
+    CHECK(hgrid_level(s).upstream_nodes - 1 == 14);  // round(4 * 3.375 = 13.5) = 14
+}
+
 TEST_CASE("hgrid inside: refusals", "[turbolenza][hgrid][inside]")
 {
     const Cascade& c = cascades().front().cascade;

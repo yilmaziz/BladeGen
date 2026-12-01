@@ -1311,6 +1311,12 @@ std::string format_case_summary(const Case& c)
     row("n_eta", opt_repr(s.n_eta));
     row("upstream extension [chords]", py_repr(s.upstream_extension_chords), tag(s.upstream_extension_chords == 1.0));
     row("downstream extension [chords]", py_repr(s.downstream_extension_chords), tag(s.downstream_extension_chords == 1.0));
+    if (c.hgrid) {  // not in v1: the H-grid family (format_grid_summary has its details)
+        row("grid family", grid_family_name(s.grid_family), "[user]",
+            "ENIGMAgrid H-grid, the general solver; grid level, n_passage, n_eta are not used");
+        row("Kutta column x_K", py_repr(s.hgrid.kutta_x_c), "[user]", "x/c on the LE -> TE chord; equal wall speeds there");
+        row("H-grid level", std::to_string(s.hgrid.level), "[user]", std::format("ratio {}", py_repr(s.hgrid.refinement_ratio)));
+    }
     head("5. density / nonlinear");
     row("density tolerance", py_repr(s.density_tolerance));
     row("velocity tolerance", opt_repr(s.velocity_tolerance), tag(!s.velocity_tolerance), "None: the density tolerance");

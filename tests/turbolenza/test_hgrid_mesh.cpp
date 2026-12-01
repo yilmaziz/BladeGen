@@ -21,6 +21,7 @@
 #include "turbolenza/Detail.hpp"
 #include "turbolenza/GeneralSolver.hpp"
 #include "turbolenza/HGridMesh.hpp"
+#include "turbolenza/MeshStudy.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -31,7 +32,9 @@
 #include <format>
 #include <memory>
 #include <numbers>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace BladeGen::Turbolenza;
 namespace D = BladeGen::Design;
@@ -392,6 +395,37 @@ TEST_CASE("case: what the H-grid family refuses", "[turbolenza][hgrid][case]")
         t.hgrid.kutta_x_c = 1.0;
         CHECK_THROWS_AS(build_case(t, b), CaseError);
     }
+}
+
+TEST_CASE("mesh study: the H-grid levels L0 .. L<n-1>", "[turbolenza][hgrid][study]")
+{
+    CHECK(hgrid_study_levels(3) == std::vector<std::string>{"L0", "L1", "L2"});
+    CHECK(hgrid_study_level("L2") == 2);
+    for (const char* bad : {"medium", "L", "Lx", "2", "L-1"}) CHECK_THROWS_AS(hgrid_study_level(bad), std::invalid_argument);
+    CaseSettings s;
+    s.chord = 0.127;
+    s.inlet_mach = 0.5;
+    s.solver_mode = SolverMode::FixedExit;  // cheap: no Kutta loop
+    s.density_tolerance = 1e-6;
+    s.density_relaxation = 0.5;
+    s.grid_family = GridFamily::EnigmaHGrid;
+    const MeshStudyResult r = run_mesh_study(s, emery_section(), {"L0", "L1", "medium"});
+    REQUIRE(r.levels.size() == 3);
+    for (int k = 0; k < 2; ++k) {
+        const MeshStudyEntry& e = r.levels[static_cast<std::size_t>(k)];
+        INFO(e.error);
+        CHECK(e.converged);
+        REQUIRE(e.c);
+        REQUIRE(e.c->hgrid);
+        CHECK(e.c->hgrid->level.level == k);
+        CHECK(e.dm_over_chord == s.hgrid.kutta_cell / std::pow(s.hgrid.refinement_ratio, k));
+        CHECK(e.n_m == e.c->hgrid->ni);
+        CHECK(e.total_nodes == e.c->hgrid->ni * e.c->hgrid->nj);
+    }
+    CHECK(r.levels[1].total_nodes > r.levels[0].total_nodes);
+    CHECK(r.levels[0].beta_out_deg == r.levels[1].beta_out_deg);  // fixed exit: the blade TE angle on both
+    CHECK(!r.levels[2].converged);  // an Aungier level name is not an H-grid level
+    CHECK(r.levels[2].error.find("not an H-grid level name") != std::string::npos);
 }
 
 // The user's operating point (2026-12-01): NACA 65-(12A10)10 emery_base, stagger 33 deg, solidity 1.0, chord 0.127 m,

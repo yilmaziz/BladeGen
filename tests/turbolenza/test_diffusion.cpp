@@ -306,6 +306,27 @@ TEST_CASE("diffusion: the dividing-streamline trace on synthetic periodic column
     CHECK(s.point.y == Approx(Q.y).margin(1e-6));
     CHECK(s.signed_arc == Approx(R * 0.3).margin(1e-6));
     CHECK(s.last_station == nm - 2);
+    {
+        // the surface-speed estimate: the first station's lower node on the SS at angle pi - 0.3 (s = +0.3 R), its upper
+        // node one pitch above a PS point at angle -(pi - 0.5) (s = -0.5 R); W 30 there and 10 here:
+        // s0 = -0.5 R + 10 (0.8 R) / 40 = -0.3 R (W_SS, W_PS swapped: +0.1 R)
+        Field m2 = m, y2 = y, W(nm, ne, 1.0);
+        const Point P{R + R * std::cos(-(kPi - 0.5)), R * std::sin(-(kPi - 0.5)) + pitch};
+        const int J = ne - 1;
+        for (int j = 0; j < ne; ++j) {
+            const double t = static_cast<double>(j) / J;
+            m2(nm - 1, j) = Q.m + t * (P.m - Q.m);
+            y2(nm - 1, j) = Q.y + t * (P.y - Q.y);
+        }
+        W(nm - 1, 0) = 30.0;
+        W(nm - 1, J) = 10.0;
+        const StagnationPoint v = leading_edge_stagnation(m2, y2, psi, W, nm - 1, {0.0, pitch}, polyline_curve(ss),
+                                                          polyline_curve(ps), {0.0, 0.0}, {1.0, 0.0});
+        CHECK(v.speed_station == nm - 1);
+        CHECK(v.signed_arc_speed == Approx(-0.3 * R).margin(1e-7));
+        CHECK(v.uncertainty == Approx(std::abs(v.signed_arc - v.signed_arc_speed)).margin(1e-12));  // > the quadratic's
+        CHECK_FALSE(v.side_resolved);  // |0.3 R| < 0.6 R
+    }
     // a column whose psi is not monotone: refused
     Field bad = psi;
     bad(2, 4) = bad(2, 6);
@@ -389,6 +410,13 @@ TEST_CASE("diffusion: both families on emery, finite indicators and consistent s
         const DiffusionIndicators& d = *r.summary->diffusion;
         for (const double v : {d.D_eq, d.de_haller, d.DF, d.inlet.W, d.exit.W, d.W_max_ss}) CHECK(std::isfinite(v));
         CHECK(d.solidity == c.cascade.solidity);
+        // W1 and W2 are the averages of the far-inlet and the far-exit stations, bit for bit
+        const SolutionData& sd = *r.solution;
+        const int last = sd.W.n_m - 1;
+        CHECK(d.inlet.station == 0);
+        CHECK(d.exit.station == last);
+        CHECK(d.inlet.W == station_mass_average(sd.grid.node_m, sd.grid.node_y, sd.density, sd.W_m, sd.W_theta, 0).W);
+        CHECK(d.exit.W == station_mass_average(sd.grid.node_m, sd.grid.node_y, sd.density, sd.W_m, sd.W_theta, last).W);
         // the planar far field is uniform: the inlet spread is small; the averages match the inlet state
         CHECK(d.inlet.spread <= 1e-3);
         CHECK(d.inlet.W == Approx(c.inlet->speed).epsilon(1e-3));

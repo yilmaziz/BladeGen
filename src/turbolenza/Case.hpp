@@ -53,7 +53,8 @@ enum class RowMotion { Stationary, Rotating };              ///< "stationary", "
 [[nodiscard]] const char* row_motion_name(RowMotion r) noexcept;
 /// Not in v1: the grid family.  Aungier (default): Aungier's (m, eta) grid (a standard level or the explicit
 /// n_passage x n_eta) and the Aungier solver (Solver.hpp), bit for bit.  EnigmaHGrid: ENIGMAgrid's H-grid with the
-/// Kutta column at a fixed chord position (HGridMesh.hpp), solved by the general solver (GeneralSolver.hpp); the
+/// Kutta column at a fixed axial position x_K (HGridMesh.hpp; layout inside: Aungier's blade stations x_F, x_K inside
+/// the passage, the default; touching: 4d0a13c's walls from the LE split to the TE split), solved by the general solver (GeneralSolver.hpp); the
 /// grid_level / n_passage / n_eta / edge_nodes settings are not used by it.
 enum class GridFamily { Aungier, EnigmaHGrid };             ///< "aungier", "enigma_hgrid"
 [[nodiscard]] const char* grid_family_name(GridFamily f) noexcept;
@@ -368,7 +369,10 @@ struct HGridRunData
     std::string mesh;                   ///< the reported mesh's description
     HGridLevel level;
     int ni = 0, nj = 0, i_le = 0, i_te = 0, i_kutta = 0;
-    double kutta_x_c = 0.0;             ///< the setting x_K
+    HGridLayout layout = HGridLayout::Inside;
+    double kutta_x = 0.0;               ///< the setting x_K (an axial fraction)
+    double first_x = 0.0;               ///< Inside: the setting x_F (an axial fraction)
+    double first_x_c_lower = 0.0, first_x_c_upper = 0.0;  ///< Inside: chordwise x/c of the first station's wall nodes
     double kutta_m = 0.0;               ///< m'_K [chords]
     double kutta_x_c_lower = 0.0, kutta_x_c_upper = 0.0;  ///< chordwise x/c of the column's wall nodes
     double W_lower = 0.0, W_upper = 0.0;  ///< |W| at the column's lower (jmin) and upper (jmax) wall nodes [m/s]

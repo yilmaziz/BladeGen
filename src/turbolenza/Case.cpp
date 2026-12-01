@@ -489,8 +489,8 @@ Case build_case_on(const CaseSettings& settings, const BladeSection& section, co
                             "(Aungier 2003 Eq. 5-34): the averaged form (Aungier 2000 Eq. 13-58) is available on the "
                             "Aungier grids only");
         if (s.edge_nodes == EdgeNodes::Touching)
-            throw CaseError("edge nodes 'touching' is a layout of Aungier's grid: the H-grid's walls run from the LE split "
-                            "to the TE split");
+            throw CaseError("edge nodes 'touching' is a layout of Aungier's grid: the H-grid has its own layout setting "
+                            "(hgrid.layout, inside or touching)");
     }
     const double chord = stream ? stream->chord : s.chord;
     if (!(std::isfinite(chord) && chord > 0.0))
@@ -992,9 +992,11 @@ RunResult run_hgrid(const Case& c, RunObserver* observer, const std::atomic<bool
             t.Wt_ss = t.Wt_ps = detail::nan();  // Eq. 13-58 is not formed on the general mesh
             t.residual = sol.kutta->residual;
             t.normalized = sol.kutta->normalized;
-            // the wall angles at the column: the central nodal difference along each wall (a report only)
+            // the wall angles at the column: the central nodal difference along each wall (a report only); in the
+            // inside layout the column is the wall's last node, so the one-sided difference over its last cell
+            const int ia = ik + 1 <= at.i_te ? ik + 1 : ik;
             auto wall_angle = [&](int j) {
-                return degrees(std::atan2(Y(ik + 1, j) - Y(ik - 1, j), X(ik + 1, j) - X(ik - 1, j)));
+                return degrees(std::atan2(Y(ia, j) - Y(ik - 1, j), X(ia, j) - X(ik - 1, j)));
             };
             t.beta0_deg = wall_angle(0);
             t.beta1_deg = wall_angle(J);
@@ -1079,7 +1081,11 @@ RunResult run_hgrid(const Case& c, RunObserver* observer, const std::atomic<bool
         h.i_le = at.i_le;
         h.i_te = at.i_te;
         h.i_kutta = ik;
-        h.kutta_x_c = s.hgrid.kutta_x_c;
+        h.layout = at.layout;
+        h.kutta_x = s.hgrid.kutta_x;
+        h.first_x = s.hgrid.first_x;
+        h.first_x_c_lower = at.first_x_c_lower;
+        h.first_x_c_upper = at.first_x_c_upper;
         h.kutta_m = at.kutta_m;
         h.kutta_x_c_lower = at.kutta_x_c_lower;
         h.kutta_x_c_upper = at.kutta_x_c_upper;
@@ -1314,7 +1320,13 @@ std::string format_case_summary(const Case& c)
     if (c.hgrid) {  // not in v1: the H-grid family (format_grid_summary has its details)
         row("grid family", grid_family_name(s.grid_family), "[user]",
             "ENIGMAgrid H-grid, the general solver; grid level, n_passage, n_eta are not used");
-        row("Kutta column x_K", py_repr(s.hgrid.kutta_x_c), "[user]", "x/c on the LE -> TE chord; equal wall speeds there");
+        row("H-grid layout", hgrid_layout_name(s.hgrid.layout), "[user]",
+            s.hgrid.layout == HGridLayout::Inside ? "blade stations inside the passage (Aungier 2003 Fig. 5-5)"
+                                                  : "walls from the LE split to the TE split (one point)");
+        if (s.hgrid.layout == HGridLayout::Inside)
+            row("first blade station x_F", py_repr(s.hgrid.first_x), "[user]", "axial fraction of the chord's axial extent");
+        row("Kutta column x_K", py_repr(s.hgrid.kutta_x), "[user]",
+            "axial fraction of the chord's axial extent (not x/c); equal wall speeds there");
         row("H-grid level", std::to_string(s.hgrid.level), "[user]", std::format("ratio {}", py_repr(s.hgrid.refinement_ratio)));
     }
     head("5. density / nonlinear");
@@ -1436,27 +1448,58 @@ std::string format_grid_summary(const Case& c)
         const HGridPassage& h = *c.hgrid;
         const HGridLevel& L = h.level;
         rows.emplace_back("family", "ENIGMAgrid H-grid (src/enigma, ENIGMAgrid 0864a8a), general solver");
-        rows.emplace_back("level", std::format("{} (ratio {:.6g}): upstream {}, blade {} (aft of the Kutta column {}), "
-                                               "downstream {}, across {} nodes",
-                                               L.level, s.hgrid.refinement_ratio, L.upstream_nodes, L.blade_nodes,
-                                               L.aft_nodes, L.downstream_nodes, L.across_nodes));
-        rows.emplace_back("cells [chords]", std::format("LE {:.6g}, Kutta {:.6g}, TE {:.6g}; wall {:.6g} pitch", L.le_cell,
-                                                        L.kutta_cell, L.te_cell, L.wall_cell));
+        const bool inside = h.layout == HGridLayout::Inside;
+        rows.emplace_back("layout", inside ? "inside: the blade stations x_F and x_K inside the passage, transition cells "
+                                             "to the periodic lines (Aungier 2003 Fig. 5-5)"
+                                           : "touching: the walls from the LE split to the TE split");
+        if (inside) {
+            rows.emplace_back("level", std::format("{} (ratio {:.6g}): upstream {}, blade {} (x_F -> x_K), downstream {}, "
+                                                   "across {} nodes",
+                                                   L.level, s.hgrid.refinement_ratio, L.upstream_nodes, L.blade_nodes,
+                                                   L.downstream_nodes, L.across_nodes));
+            rows.emplace_back("cells [chords]", std::format("first station {:.6g}, Kutta {:.6g}; transitions {:.6g} / "
+                                                            "{:.6g}; wall {:.6g} pitch",
+                                                            L.first_cell, L.kutta_cell, L.first_transition,
+                                                            L.last_transition, L.wall_cell));
+        } else {
+            rows.emplace_back("level", std::format("{} (ratio {:.6g}): upstream {}, blade {} (aft of the Kutta column {}), "
+                                                   "downstream {}, across {} nodes",
+                                                   L.level, s.hgrid.refinement_ratio, L.upstream_nodes, L.blade_nodes,
+                                                   L.aft_nodes, L.downstream_nodes, L.across_nodes));
+            rows.emplace_back("cells [chords]", std::format("LE {:.6g}, Kutta {:.6g}, TE {:.6g}; wall {:.6g} pitch",
+                                                            L.le_cell, L.kutta_cell, L.te_cell, L.wall_cell));
+        }
         rows.emplace_back("n_i x n_j", std::format("{} x {} = {} nodes", h.ni, h.nj, h.ni * h.nj));
-        rows.emplace_back("LE / Kutta / TE i", std::format("{} / {} / {}", h.i_le, h.i_kutta, h.i_te));
-        rows.emplace_back("Kutta column", std::format("x_K = {:.6g}: m' = {:.9f} chords; wall nodes at x/c {:.6f} (jmin, "
-                                                      "{}) and {:.6f} (jmax, {})",
-                                                      s.hgrid.kutta_x_c, h.kutta_m, h.kutta_x_c_lower,
+        if (inside)
+            rows.emplace_back("first / last (Kutta) station i", std::format("{} / {}", h.i_le, h.i_kutta));
+        else
+            rows.emplace_back("LE / Kutta / TE i", std::format("{} / {} / {}", h.i_le, h.i_kutta, h.i_te));
+        if (inside)
+            rows.emplace_back("first blade station", std::format("x_F = {:.6g} (axial): m' = {:.9f} chords; wall nodes at "
+                                                                 "x/c {:.6f} (jmin, {}) and {:.6f} (jmax, {})",
+                                                                 s.hgrid.first_x, h.first_m, h.first_x_c_lower,
+                                                                 mesh_surface_name(h.lower), h.first_x_c_upper,
+                                                                 mesh_surface_name(h.upper)));
+        rows.emplace_back("Kutta column", std::format("x_K = {:.6g} (axial): m' = {:.9f} chords; wall nodes at x/c {:.6f} "
+                                                      "(jmin, {}) and {:.6f} (jmax, {})",
+                                                      s.hgrid.kutta_x, h.kutta_m, h.kutta_x_c_lower,
                                                       mesh_surface_name(h.lower), h.kutta_x_c_upper,
                                                       mesh_surface_name(h.upper)));
+        if (h.limits)
+            rows.emplace_back("station limits", std::format("one SS and one PS cut for x in ({:.9f}, {:.9f}) axial (x/c of "
+                                                            "the limit points SS / PS {:.6f} / {:.6f} and {:.6f} / {:.6f})",
+                                                            h.limits->first_x, h.limits->last_x, h.limits->first_x_c_ss,
+                                                            h.limits->first_x_c_ps, h.limits->last_x_c_ss,
+                                                            h.limits->last_x_c_ps));
         rows.emplace_back("Kutta condition", "equal wall speeds at the Kutta column (Aungier 2003 Eq. 5-34 there), not at "
                                              "the trailing edge");
         rows.emplace_back("splits", std::format("LE ({:.6f}, {:.6f}), TE ({:.6f}, {:.6f}) chords", h.le_split.m,
                                                 h.le_split.y, h.te_split.m, h.te_split.y));
         rows.emplace_back("inlet / outlet x", std::format("{:.6f} / {:.6f} chords", h.inlet_m, h.outlet_m));
-        rows.emplace_back("periodic lines", std::format("straight at beta1 {:.4f} deg and beta_out {:.4f} deg (the "
+        rows.emplace_back("periodic lines", std::format("straight at beta1 {:.4f} deg and beta_out {:.4f} deg{} (the "
                                                         "downstream ones rebuilt at every new beta_out)",
-                                                        degrees(h.inlet_angle), degrees(h.exit_angle)));
+                                                        degrees(h.inlet_angle), degrees(h.exit_angle),
+                                                        inside ? ", through the stations' mid-thickness points" : ""));
         rows.emplace_back("quality", std::format("least scaled Jacobian {:.4g}, largest edge ratio {:.4g}",
                                                  h.min_scaled_jacobian, h.max_edge_ratio));
         std::string out = rule("GRID");
@@ -1666,8 +1709,13 @@ std::string format_run_report(const RunResult& r)
         const HGridRunData& h = *r.hgrid;
         block("Grid: ENIGMAgrid H-grid, general solver",
               {{"mesh", h.mesh},
-               {"Kutta column", std::format("i = {}, x_K = {:.6g} (m' = {:.9f}); x/c of its nodes {:.6f} / {:.6f}", h.i_kutta,
-                                            h.kutta_x_c, h.kutta_m, h.kutta_x_c_lower, h.kutta_x_c_upper)},
+               {"layout", hgrid_layout_name(h.layout)},
+               {"Kutta column", std::format("i = {}, x_K = {:.6g} axial (m' = {:.9f}); x/c of its nodes {:.6f} / {:.6f}",
+                                            h.i_kutta, h.kutta_x, h.kutta_m, h.kutta_x_c_lower, h.kutta_x_c_upper)},
+               {"first blade station", h.layout == HGridLayout::Inside
+                                           ? std::format("i = {}, x_F = {:.6g} axial; x/c of its nodes {:.6f} / {:.6f}",
+                                                         h.i_le, h.first_x, h.first_x_c_lower, h.first_x_c_upper)
+                                           : std::string("the LE split (touching layout)")},
                {"Kutta condition", "equal wall speeds at the Kutta column, not at the trailing edge"},
                {"W at the column", std::format("{:.6f} (jmin) / {:.6f} (jmax) m/s", h.W_lower, h.W_upper)},
                {"exit rebuilds", std::to_string(h.mesh_rebuilds)},
@@ -2266,7 +2314,11 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
                                    {"downstream_nodes", hs.downstream_nodes}, {"across_nodes", hs.across_nodes},
                                    {"aft_nodes", hs.aft_nodes}, {"le_cell", num(hs.le_cell)},
                                    {"te_cell", num(hs.te_cell)}, {"wall_cell", num(hs.wall_cell)},
-                                   {"kutta_x_c", num(hs.kutta_x_c)}, {"kutta_cell", num(hs.kutta_cell)},
+                                   {"layout", hgrid_layout_name(hs.layout)}, {"first_x_axial", num(hs.first_x)},
+                                   {"first_cell", num(hs.first_cell)},
+                                   {"first_transition", num(hs.first_transition)},
+                                   {"last_transition", num(hs.last_transition)},
+                                   {"kutta_x_axial", num(hs.kutta_x)}, {"kutta_cell", num(hs.kutta_cell)},
                                    {"level", hs.level}, {"refinement_ratio", num(hs.refinement_ratio)},
                                    {"samples", hs.samples}};
         json hj = {{"family", "enigma_hgrid"},
@@ -2278,10 +2330,14 @@ std::vector<std::string> export_run(const RunResult& r, const Case& c, const std
                    {"kutta_m_chords", num(h.kutta_m)},
                    {"kutta_x_c_lower", num(h.kutta_x_c_lower)},
                    {"kutta_x_c_upper", num(h.kutta_x_c_upper)},
+                   {"layout", hgrid_layout_name(h.layout)},
+                   {"first_m_chords", num(h.first_m)},
+                   {"first_x_c_lower", num(h.first_x_c_lower)},
+                   {"first_x_c_upper", num(h.first_x_c_upper)},
                    {"level_counts", {h.level.upstream_nodes, h.level.blade_nodes, h.level.downstream_nodes,
                                      h.level.across_nodes, h.level.aft_nodes}},
                    {"level_cells", {num(h.level.le_cell), num(h.level.kutta_cell), num(h.level.te_cell),
-                                    num(h.level.wall_cell)}},
+                                    num(h.level.wall_cell), num(h.level.first_cell)}},
                    {"min_scaled_jacobian", num(h.min_scaled_jacobian)}};
         if (r.hgrid) {
             hj["W_lower_m_s"] = num(r.hgrid->W_lower);

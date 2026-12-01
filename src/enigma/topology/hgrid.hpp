@@ -249,12 +249,15 @@
 //     and the polyline does not (or the reverse) is not seen; HGridMesh checks the column against the C2 curves.
 //   - the periodic lines: straight, through the station's mid-thickness point M_F = (x_F, (θ_lo + θ_hi) / 2) at
 //     the inlet angle: the upstream line runs from the inlet point (inlet, M_F,y - (x_F - inlet) tan inlet_angle)
-//     to P_F = (x_F - s_F, M_F,y - s_F tan inlet_angle), upstream_nodes nodes graded toward P_F by a geometric
-//     progression whose cell at P_F is s_F / cos(inlet_angle) along the line, i.e. an m' step s_F; the transition
-//     cell from P_F to the station is s_F wide in m' as well.  Downstream likewise from P_K = (x_K + s_K, M_K,y +
-//     s_K tan outlet_angle) to (outlet, M_K,y + (outlet - x_K) tan outlet_angle), downstream_nodes nodes, the cell
-//     at P_K an m' step s_K.  Since the m' steps are fixed, the m' of every periodic node does not depend on the
-//     angle (to rounding): an exit rebuild at another outlet_angle moves the downstream nodes along θ only.
+//     to P_F = (x_F - w_F, M_F,y - w_F tan inlet_angle), w_F = first_transition c the m' width of the transition
+//     cell, upstream_nodes nodes graded toward P_F by a geometric progression whose cell at P_F is w_F /
+//     cos(inlet_angle) along the line, i.e. an m' step w_F.  Downstream likewise from P_K = (x_K + w_K, M_K,y +
+//     w_K tan outlet_angle), w_K = last_transition c, to (outlet, M_K,y + (outlet - x_K) tan outlet_angle),
+//     downstream_nodes nodes, the cell at P_K an m' step w_K.  Since the m' steps are fixed, the m' of every
+//     periodic node does not depend on the angle (to rounding): an exit rebuild at another outlet_angle moves the
+//     downstream nodes along θ only.  The transition width is its own knob, not the wall's cell s_F: a transition
+//     cell joins a periodic column of height p to a station column of height p - h, so its j lines turn by about
+//     h / 2 next to the walls across it, and a transition as narrow as a fine wall cell makes that turn abrupt.
 //   - jmin: the upstream line (inlet to P_F), the jmin wall's nodes (x_F to x_K), the downstream line (P_K to the
 //     outlet); jmax: the same periodic nodes and the jmax wall's nodes, all moved by one pitch (core.boundary
 //     moved_nodes, as in section 1).  ni = upstream_nodes + blade_nodes + downstream_nodes; i_le = upstream_nodes
@@ -266,7 +269,7 @@
 //   - why every cell is positive: every column is a segment of constant m' (periodic columns c = (0, p); a
 //     blade column c = (0, θ_jmax - θ_jmin) with the two walls' nodes at the same target m', to the root
 //     tolerance), the columns' m' increase strictly along i (the periodic lines advance in m' at |angle| < π/2, the
-//     transition cells are s_F and s_K wide, the targets increase), so each cell is a trapezoid with two sides along
+//     transition cells are w_F and w_K wide, the targets increase), so each cell is a trapezoid with two sides along
 //     θ and, by section 3's corner formula ΔB × c = Δm' h, positive when every column height is positive: the
 //     pitch on the periodic columns, the open passage θ_jmax - θ_jmin > 0 on the blade columns.  What the jump of
 //     θ across a transition cell costs is skew, not sign; quality.metrics measures it.
@@ -274,10 +277,10 @@
 //     transition cells (i_le - 1, i_le) and (i_te, i_te + 1) of both faces belong to no segment; the periodic
 //     patches on the same two ranges; IMin Inflow, IMax Outflow; quality::inspect and the fold check of section 5.
 // Refused (std::invalid_argument, "hgrid:"): first_station without station, either not finite, first_station not
-// below station, first_cell (station_cell) not finite and > 0, the arc-length law, a station not strictly between
+// below station, first_cell, station_cell, first_transition or last_transition not finite and > 0, the arc-length law, a station not strictly between
 // the splits, s_F + s_K not below x_K - x_F, a station column that does not cut each side's points exactly once,
-// a thickness h <= 0 at a station, an inlet not upstream of P_F or an outlet not downstream of P_K, a periodic cell
-// not below its line's uniform cell, the fold check.  Without first_station the grid is that of sections 1 to 6,
+// a thickness h <= 0 at a station, an inlet not upstream of P_F or an outlet not downstream of P_K, a transition
+// width not below its periodic line's uniform cell, the fold check.  Without first_station the grid is that of sections 1 to 6,
 // bit for bit.
 #pragma once
 
@@ -322,7 +325,9 @@ struct HGridOptions {
     double station_cell = 0.0;     // the m' step on both sides of the station, a fraction of the chord
     // section 7 (BladeGen port): the blade stations inside the passage, the walls from first_station to station
     std::optional<double> first_station;  // m' of the first blade station; empty: sections 1 to 6
-    double first_cell = 0.0;              // the m' step on both sides of the first station, a fraction of the chord
+    double first_cell = 0.0;              // the wall's m' step at the first station, a fraction of the chord
+    double first_transition = 0.0;        // the m' width of the transition cell before it (and the upstream line's last)
+    double last_transition = 0.0;         // the m' width of the transition cell after station (the downstream line's first)
 };
 
 /// The passage grid and what it was built from (header).

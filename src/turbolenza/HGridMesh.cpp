@@ -2,6 +2,7 @@
 #include "turbolenza/HGridMesh.hpp"
 
 #include "enigma/core/block.hpp"
+#include "enigma/math/roots.hpp"
 #include "enigma/quality/metrics.hpp"
 
 #include <algorithm>
@@ -58,6 +59,90 @@ double chordwise(const Point& p, const Point& le, const Point& te)
     return ((p.m - le.m) * cx + (p.y - le.y) * cy) / (cx * cx + cy * cy);
 }
 
+// ---- the station limits on the C2 curves (HGridMesh.hpp) ------------------------------------------------------
+
+constexpr int kSamplesPerSpan = 64;  // dm'/du samples per knot span
+const enigma::math::RootTolerances kRootTol{4.0 * std::numeric_limits<double>::epsilon(), enigma::math::kRootRtolMin, 200};
+
+// The runs of one curve on which m'(u) is monotone: the bounds 0 = u_0 < u_1 < ... < u_n = 1 (the extrema of m'(u)
+// between them, each the root of dm'/du between two samples of opposite sign, by Brent's method).
+std::vector<double> monotone_runs(const ParametricBladeCurve& c)
+{
+    std::vector<double> spans{0.0};
+    for (double k : c.interior_knots()) spans.push_back(k);
+    spans.push_back(1.0);
+    std::vector<double> runs{0.0};
+    auto slope = [&](double u) { return c.derivative(u, 1).m; };
+    for (std::size_t s = 0; s + 1 < spans.size(); ++s) {
+        const double a = spans[s], b = spans[s + 1];
+        if (!(b > a)) continue;
+        double u0 = a, d0 = slope(a);
+        for (int k = 1; k <= kSamplesPerSpan; ++k) {
+            const double u1 = k == kSamplesPerSpan ? b : a + (b - a) * k / kSamplesPerSpan;
+            const double d1 = slope(u1);
+            if ((d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0)) {
+                const double r = enigma::math::brent_root(slope, u0, u1, kRootTol).x;
+                if (r > runs.back() && r < 1.0) runs.push_back(r);
+            } else if (d1 == 0.0 && u1 < 1.0 && u1 > runs.back()) {
+                runs.push_back(u1);  // an extremum on a sample (decided by the next interval's sign; harmless if not)
+            }
+            if (d1 != 0.0) d0 = d1;
+            u0 = u1;
+        }
+    }
+    runs.push_back(1.0);
+    return runs;
+}
+
+struct SideRuns
+{
+    const ParametricBladeCurve* curve = nullptr;
+    std::vector<double> u;  // run bounds
+    std::vector<double> x;  // m' at the bounds
+};
+
+SideRuns side_runs(const ParametricBladeCurve& c)
+{
+    SideRuns r;
+    r.curve = &c;
+    r.u = monotone_runs(c);
+    for (double u : r.u) r.x.push_back(c.evaluate(u).m);
+    return r;
+}
+
+// The runs whose m' range contains X strictly (the crossings of the column at X when X is no run bound's m').
+std::vector<std::size_t> runs_containing(const SideRuns& r, double X)
+{
+    std::vector<std::size_t> out;
+    for (std::size_t k = 0; k + 1 < r.x.size(); ++k)
+        if (std::min(r.x[k], r.x[k + 1]) < X && X < std::max(r.x[k], r.x[k + 1])) out.push_back(k);
+    return out;
+}
+
+// The point of run k at m' = X, X inside the run's closed m' range.
+Point run_point(const SideRuns& r, std::size_t k, double X)
+{
+    const double a = r.u[k], b = r.u[k + 1];
+    if (r.x[k] == X) return r.curve->evaluate(a);
+    if (r.x[k + 1] == X) return r.curve->evaluate(b);
+    const double u = enigma::math::brent_root([&](double t) { return r.curve->evaluate(t).m - X; }, a, b, kRootTol).x;
+    return r.curve->evaluate(u);
+}
+
+const ParametricBladeCurve& checked_curve(const Cascade& cascade, bool suction)
+{
+    if (cascade.sheet)
+        throw HGridError("the ENIGMAgrid H-grid is implemented for the planar cascade only (no stream sheet r(m), b(m))");
+    if (!cascade.active_curves) throw HGridError("the cascade has no surface curves");
+    return suction ? cascade.active_curves->suction : cascade.active_curves->pressure;
+}
+
+double axial_fraction(const Cascade& c, double m)
+{
+    const double le = c.active.leading_edge_point.m, te = c.active.trailing_edge_point.m;
+    return (m - le) / (te - le);
+}
+
 et::HGrid run_enigma(const eg::PlaneSection& section, const et::HGridOptions& o)
 {
     try {
@@ -81,7 +166,7 @@ FaceSegment segment(BlockFace face, int a, int b, SegmentKind kind, int blade = 
 }
 
 // The GeneralMesh of a built H-grid and the checks of the Kutta column (HGridMesh.hpp).
-void fill_passage(HGridPassage& p, const et::HGrid& h, const eg::PlaneSection& section)
+void fill_passage(HGridPassage& p, const et::HGrid& h, const eg::PlaneSection& section, const Cascade& cascade)
 {
     const enigma::core::Block& blk = h.grid.block(0);
     p.ni = blk.ni();
@@ -89,9 +174,10 @@ void fill_passage(HGridPassage& p, const et::HGrid& h, const eg::PlaneSection& s
     p.i_le = h.i_le;
     p.i_te = h.i_te;
     p.i_kutta = h.i_station;
-    if (!(p.i_le < p.i_kutta && p.i_kutta < p.i_te))
-        throw HGridError(std::format("the Kutta column i = {} does not lie strictly between the splits ({}, {})", p.i_kutta,
-                                     p.i_le, p.i_te));
+    const bool inside = p.layout == HGridLayout::Inside;
+    if (inside ? !(p.i_le < p.i_kutta && p.i_kutta == p.i_te) : !(p.i_le < p.i_kutta && p.i_kutta < p.i_te))
+        throw HGridError(std::format("the Kutta column i = {} is not where the {} layout puts it (columns {}, {})", p.i_kutta,
+                                     hgrid_layout_name(p.layout), p.i_le, p.i_te));
     p.le_split = {h.le_split[0], h.le_split[1]};
     p.te_split = {h.te_split[0], h.te_split[1]};
     p.inlet_m = h.inlet;
@@ -124,38 +210,66 @@ void fill_passage(HGridPassage& p, const et::HGrid& h, const eg::PlaneSection& s
             B.m[k] = p.c_ref * q[0];
         }
 
-    // the Kutta column: one node of the named surface on each wall (HGridMesh.hpp)
+    // the Kutta column (Inside: and the first blade station): one node of the named surface on each wall (HGridMesh.hpp)
     const auto& lower_side = p.lower == Surface::Suction ? section.suction_side : section.pressure_side;
     const auto& upper_side = p.upper == Surface::Suction ? section.suction_side : section.pressure_side;
-    const std::size_t kl = B.at(p.i_kutta, 0), ku = B.at(p.i_kutta, p.nj - 1);
-    const Vec2 nl{B.x[kl], B.y[kl]}, nu{B.x[ku], B.y[ku] - p.pitch};
-    auto check_on = [&](const Vec2& q, const std::vector<Vec2>& own, const std::vector<Vec2>& other, const char* wall) {
-        const double d_own = polyline_distance(own, q), d_other = polyline_distance(other, q);
+    // Touching (4d0a13c): the distance to the polyline of the side's samples; Inside: to the C2 curve itself (the
+    // polyline's chords lie up to about ds^2 / (8 R) inside a round TE of radius R: 1.4e-6 c on herrig 1 %, where the
+    // node, on ENIGMAgrid's cubic through the samples, is within the interpolation error of the curve)
+    const ParametricBladeCurve* own_lo = p.lower == Surface::Suction ? &cascade.active_curves->suction : &cascade.active_curves->pressure;
+    const ParametricBladeCurve* own_up = p.upper == Surface::Suction ? &cascade.active_curves->suction : &cascade.active_curves->pressure;
+    auto check_on = [&](const Vec2& q, const std::vector<Vec2>& own, const std::vector<Vec2>& other, const char* column,
+                        const char* wall) {
+        double d_own = polyline_distance(own, q), d_other = polyline_distance(other, q);
+        if (inside) {
+            const bool lower = wall[0] == 'l';
+            const ParametricBladeCurve* a = lower ? own_lo : own_up;
+            const ParametricBladeCurve* b = lower ? own_up : own_lo;
+            d_own = std::abs(a->project({q[0], q[1]})[1]);
+            d_other = std::abs(b->project({q[0], q[1]})[1]);
+        }
         if (!(d_own <= kOnSideTolerance && d_own < d_other))
-            throw HGridError(std::format("the Kutta column's {} node ({:.9f}, {:.9f}) does not lie on the {} surface it is "
+            throw HGridError(std::format("the {}'s {} node ({:.9f}, {:.9f}) does not lie on the {} surface it is "
                                          "tagged with: {:.3e} chord from it, {:.3e} from the other side (tolerance {:g})",
-                                         wall, q[0], q[1], mesh_surface_name(wall[0] == 'l' ? p.lower : p.upper), d_own,
-                                         d_other, kOnSideTolerance));
+                                         column, wall, q[0], q[1], mesh_surface_name(wall[0] == 'l' ? p.lower : p.upper),
+                                         d_own, d_other, kOnSideTolerance));
     };
-    check_on(nl, lower_side, upper_side, "lower");
-    check_on(nu, upper_side, lower_side, "upper");
-    p.kutta_x_c_lower = chordwise({nl[0], nl[1]}, p.leading_edge, p.trailing_edge);
-    p.kutta_x_c_upper = chordwise({nu[0], nu[1]}, p.leading_edge, p.trailing_edge);
+    auto column = [&](int i, const char* name, double& x_c_lower, double& x_c_upper) {
+        const std::size_t kl = B.at(i, 0), ku = B.at(i, p.nj - 1);
+        const Vec2 nl{B.x[kl], B.y[kl]}, nu{B.x[ku], B.y[ku] - p.pitch};
+        check_on(nl, lower_side, upper_side, name, "lower");
+        check_on(nu, upper_side, lower_side, name, "upper");
+        x_c_lower = chordwise({nl[0], nl[1]}, p.leading_edge, p.trailing_edge);
+        x_c_upper = chordwise({nu[0], nu[1]}, p.leading_edge, p.trailing_edge);
+    };
+    column(p.i_kutta, "Kutta column", p.kutta_x_c_lower, p.kutta_x_c_upper);
+    if (inside) {
+        column(p.i_le, "first blade station", p.first_x_c_lower, p.first_x_c_upper);
+    } else {
+        p.first_m = h.le_split[0];
+        p.first_x_c_lower = p.first_x_c_upper = chordwise({h.le_split[0], h.le_split[1]}, p.leading_edge, p.trailing_edge);
+    }
 
     GeneralMesh& mesh = p.mesh;
     mesh = GeneralMesh{};
-    mesh.description = std::format("ENIGMAgrid H-grid {} x {} (LE split {}, Kutta column {}, TE split {}), level {}, "
-                                   "c_ref = {} m",
-                                   p.ni, p.nj, p.i_le, p.i_kutta, p.i_te, p.level.level, p.c_ref);
+    mesh.description =
+        inside ? std::format("ENIGMAgrid H-grid {} x {}, blade stations inside (first {}, last = Kutta column {}), level {}, "
+                             "c_ref = {} m",
+                             p.ni, p.nj, p.i_le, p.i_kutta, p.level.level, p.c_ref)
+               : std::format("ENIGMAgrid H-grid {} x {} (LE split {}, Kutta column {}, TE split {}), level {}, "
+                             "c_ref = {} m",
+                             p.ni, p.nj, p.i_le, p.i_kutta, p.i_te, p.level.level, p.c_ref);
     mesh.pitch = p.pitch;
     mesh.blocks.push_back(std::move(B));
     const int ni = p.ni, nj = p.nj;
-    mesh.segments.push_back(segment(BlockFace::JMin, 0, p.i_le, SegmentKind::Periodic));
+    // Inside: the transition cells (i_le - 1, i_le) and (i_te, i_te + 1) belong to no segment (GeneralMesh.hpp)
+    const int up_end = inside ? p.i_le - 1 : p.i_le, down_begin = inside ? p.i_te + 1 : p.i_te;
+    mesh.segments.push_back(segment(BlockFace::JMin, 0, up_end, SegmentKind::Periodic));
     mesh.segments.push_back(segment(BlockFace::JMin, p.i_le, p.i_te, SegmentKind::Blade, 0, p.lower));
-    mesh.segments.push_back(segment(BlockFace::JMin, p.i_te, ni - 1, SegmentKind::Periodic));
-    mesh.segments.push_back(segment(BlockFace::JMax, 0, p.i_le, SegmentKind::Periodic));
+    mesh.segments.push_back(segment(BlockFace::JMin, down_begin, ni - 1, SegmentKind::Periodic));
+    mesh.segments.push_back(segment(BlockFace::JMax, 0, up_end, SegmentKind::Periodic));
     mesh.segments.push_back(segment(BlockFace::JMax, p.i_le, p.i_te, SegmentKind::Blade, 1, p.upper));
-    mesh.segments.push_back(segment(BlockFace::JMax, p.i_te, ni - 1, SegmentKind::Periodic));
+    mesh.segments.push_back(segment(BlockFace::JMax, down_begin, ni - 1, SegmentKind::Periodic));
     mesh.segments.push_back(segment(BlockFace::IMin, 0, nj - 1, SegmentKind::Inlet));
     mesh.segments.push_back(segment(BlockFace::IMax, 0, nj - 1, SegmentKind::Outlet));
     mesh.connections.push_back({0, 3, false, 1});
@@ -173,20 +287,34 @@ void fill_passage(HGridPassage& p, const et::HGrid& h, const eg::PlaneSection& s
 
 }  // namespace
 
+const char* hgrid_layout_name(HGridLayout l) noexcept { return l == HGridLayout::Inside ? "inside" : "touching"; }
+
 HGridLevel hgrid_level(const HGridSettings& s)
 {
+    if (s.layout != HGridLayout::Inside && s.layout != HGridLayout::Touching) throw HGridError("an unknown H-grid layout");
     if (s.level < 0) throw HGridError(std::format("level {}: 0 or more", s.level));
     if (!(std::isfinite(s.refinement_ratio) && s.refinement_ratio > 1.0))
         throw HGridError(std::format("refinement_ratio {}: a finite number > 1", s.refinement_ratio));
     for (const auto& [v, name] : {std::pair{s.le_cell, "le_cell"}, std::pair{s.te_cell, "te_cell"},
-                                  std::pair{s.wall_cell, "wall_cell"}, std::pair{s.kutta_cell, "kutta_cell"}})
+                                  std::pair{s.wall_cell, "wall_cell"}, std::pair{s.kutta_cell, "kutta_cell"},
+                                  std::pair{s.first_cell, "first_cell"}, std::pair{s.first_transition, "first_transition"},
+                                  std::pair{s.last_transition, "last_transition"}})
         if (!(std::isfinite(v) && v > 0.0)) throw HGridError(std::format("{} {}: a finite number > 0", name, v));
     const int counts[5] = {s.upstream_nodes, s.blade_nodes, s.downstream_nodes, s.across_nodes, s.aft_nodes};
     for (int c : counts)
         if (c < 2) throw HGridError(std::format("a node count of {}: every count must be at least 2", c));
     const double r = std::pow(s.refinement_ratio, s.level);
+    // Inside: r^2 an integer q -> the even levels exact multiples of level 0, the odd ones of level 1 (HGridMesh.hpp)
+    const double q = std::round(s.refinement_ratio * s.refinement_ratio);
+    const bool paired = s.layout == HGridLayout::Inside &&
+                        std::abs(s.refinement_ratio * s.refinement_ratio - q) <= 1e-12 * q;
     auto count = [&](int n0) {
-        const double cells = std::round(static_cast<double>(n0 - 1) * r);
+        double cells = std::round(static_cast<double>(n0 - 1) * r);
+        if (paired) {
+            const double base = s.level % 2 == 0 ? static_cast<double>(n0 - 1)
+                                                 : std::round(static_cast<double>(n0 - 1) * s.refinement_ratio);
+            cells = base * std::pow(q, s.level / 2);
+        }
         if (!(cells < 1e7)) throw HGridError(std::format("level {} gives {} cells along one line: too many", s.level, cells));
         return static_cast<int>(cells) + 1;
     };
@@ -201,6 +329,9 @@ HGridLevel hgrid_level(const HGridSettings& s)
     L.te_cell = s.te_cell / r;
     L.wall_cell = s.wall_cell / r;
     L.kutta_cell = s.kutta_cell / r;
+    L.first_cell = s.first_cell / r;
+    L.first_transition = s.first_transition / r;
+    L.last_transition = s.last_transition / r;
     return L;
 }
 
@@ -241,17 +372,92 @@ eg::PlaneSection plane_section_of(const Cascade& cascade, int samples)
     return s;
 }
 
+HGridStationLimits hgrid_station_limits(const Cascade& cascade)
+{
+    const SideRuns ss = side_runs(checked_curve(cascade, true)), ps = side_runs(checked_curve(cascade, false));
+    std::vector<double> bp = ss.x;
+    bp.insert(bp.end(), ps.x.begin(), ps.x.end());
+    std::sort(bp.begin(), bp.end());
+    bp.erase(std::unique(bp.begin(), bp.end()), bp.end());
+    // between two neighbouring breakpoints the counts are constant: valid where each side is cut once
+    auto valid = [&](std::size_t k) {
+        const double X = 0.5 * (bp[k] + bp[k + 1]);
+        return runs_containing(ss, X).size() == 1 && runs_containing(ps, X).size() == 1;
+    };
+    const double mid = 0.5 * (cascade.active.leading_edge_point.m + cascade.active.trailing_edge_point.m);
+    std::size_t k0 = bp.size();
+    for (std::size_t k = 0; k + 1 < bp.size(); ++k)
+        if (bp[k] < mid && mid < bp[k + 1]) k0 = k;
+    if (k0 == bp.size() || !valid(k0))
+        throw HGridError("no column of constant m' at mid-chord cuts the blade at one suction-side and one pressure-side "
+                         "point: the station limits are not defined");
+    std::size_t lo = k0, hi = k0;
+    while (lo > 0 && valid(lo - 1)) --lo;
+    while (hi + 2 < bp.size() && valid(hi + 1)) ++hi;
+    HGridStationLimits L;
+    L.first_m = bp[lo];
+    L.last_m = bp[hi + 1];
+    L.first_x = axial_fraction(cascade, L.first_m);
+    L.last_x = axial_fraction(cascade, L.last_m);
+    const Point le = cascade.active.leading_edge_point, te = cascade.active.trailing_edge_point;
+    auto at_limit = [&](const SideRuns& r, std::size_t interval, double X) {
+        const std::vector<std::size_t> k = runs_containing(r, 0.5 * (bp[interval] + bp[interval + 1]));
+        return run_point(r, k.front(), X);
+    };
+    L.first_ss = at_limit(ss, lo, L.first_m);
+    L.first_ps = at_limit(ps, lo, L.first_m);
+    L.last_ss = at_limit(ss, hi, L.last_m);
+    L.last_ps = at_limit(ps, hi, L.last_m);
+    L.first_x_c_ss = chordwise(L.first_ss, le, te);
+    L.first_x_c_ps = chordwise(L.first_ps, le, te);
+    L.last_x_c_ss = chordwise(L.last_ss, le, te);
+    L.last_x_c_ps = chordwise(L.last_ps, le, te);
+    return L;
+}
+
+HGridColumnCut hgrid_column_cut(const Cascade& cascade, double axial)
+{
+    const SideRuns ss = side_runs(checked_curve(cascade, true)), ps = side_runs(checked_curve(cascade, false));
+    HGridColumnCut c;
+    const Point le = cascade.active.leading_edge_point, te = cascade.active.trailing_edge_point;
+    c.m = le.m + axial * (te.m - le.m);
+    const std::vector<std::size_t> ks = runs_containing(ss, c.m), kp = runs_containing(ps, c.m);
+    c.n_ss = static_cast<int>(ks.size());
+    c.n_ps = static_cast<int>(kp.size());
+    c.ss = c.ps = {kNaN, kNaN};
+    c.x_c_ss = c.x_c_ps = kNaN;
+    if (c.n_ss == 1 && c.n_ps == 1) {
+        c.ss = run_point(ss, ks.front(), c.m);
+        c.ps = run_point(ps, kp.front(), c.m);
+        c.x_c_ss = chordwise(c.ss, le, te);
+        c.x_c_ps = chordwise(c.ps, le, te);
+    }
+    return c;
+}
+
 HGridPassage build_hgrid_passage(const Cascade& cascade, const HGridSettings& settings, double inlet_angle, double exit_angle,
                                  double c_ref, double upstream_extension, double downstream_extension)
 {
     if (!(std::isfinite(c_ref) && c_ref > 0.0)) throw HGridError(std::format("c_ref {}: a positive chord [m]", c_ref));
-    if (!(std::isfinite(settings.kutta_x_c) && settings.kutta_x_c > 0.0 && settings.kutta_x_c < 1.0))
-        throw HGridError(std::format("the Kutta column x_K = {}: it must lie inside the blade, 0 < x_K < 1 (x/c on the "
-                                     "LE -> TE chord)",
-                                     settings.kutta_x_c));
+    const bool inside = settings.layout == HGridLayout::Inside;
+    if (!(std::isfinite(settings.kutta_x) && settings.kutta_x > 0.0 && settings.kutta_x < 1.0))
+        throw HGridError(std::format("the Kutta column x_K = {}: it must lie inside the blade, 0 < x_K < 1 (an axial "
+                                     "fraction of the chord's axial extent)",
+                                     settings.kutta_x));
+    if (inside) {
+        if (!(std::isfinite(settings.first_x) && settings.first_x > 0.0 && settings.first_x < 1.0))
+            throw HGridError(std::format("the first blade station x_F = {}: it must lie inside the blade, 0 < x_F < 1 (an "
+                                         "axial fraction of the chord's axial extent)",
+                                         settings.first_x));
+        if (!(settings.first_x < settings.kutta_x))
+            throw HGridError(std::format("the blade stations are out of order: x_F = {} must lie upstream of the last "
+                                         "station x_K = {}",
+                                         settings.first_x, settings.kutta_x));
+    }
     for (const double e : {upstream_extension, downstream_extension})
         if (!(std::isfinite(e) && e > 0.0)) throw HGridError(std::format("an extension of {} chords: a positive length", e));
     HGridPassage p;
+    p.layout = settings.layout;
     p.level = hgrid_level(settings);
     p.section = std::make_shared<const eg::PlaneSection>(plane_section_of(cascade, settings.samples));
     p.c_ref = c_ref;
@@ -274,12 +480,33 @@ HGridPassage build_hgrid_passage(const Cascade& cascade, const HGridSettings& se
     o.outlet_angle = exit_angle;
     o.inlet = p.leading_edge.m - upstream_extension * chord;
     o.outlet = p.trailing_edge.m + downstream_extension * chord;
-    p.kutta_m = p.leading_edge.m + settings.kutta_x_c * (p.trailing_edge.m - p.leading_edge.m);
+    p.kutta_m = p.leading_edge.m + settings.kutta_x * (p.trailing_edge.m - p.leading_edge.m);
     o.station = p.kutta_m;
     o.station_nodes = p.level.aft_nodes;
     o.station_cell = p.level.kutta_cell;
+    if (inside) {  // hgrid.hpp section 7: the blade stations inside the passage, within their limits
+        const HGridStationLimits L = hgrid_station_limits(cascade);
+        p.limits = L;
+        p.first_m = p.leading_edge.m + settings.first_x * (p.trailing_edge.m - p.leading_edge.m);
+        auto refuse = [&](const char* which, double x, double m) {
+            throw HGridError(std::format("the {} x = {} (m' = {:.9f}) lies at or beyond its limit: a column of constant m' "
+                                         "cuts the blade at one suction-side and one pressure-side point only for x "
+                                         "strictly inside ({:.9f}, {:.9f}) (axial fractions; m' {:.9f} .. {:.9f}; x/c "
+                                         "of the limit points SS / PS {:.6f} / {:.6f} at the first, {:.6f} / {:.6f} at "
+                                         "the last)",
+                                         which, x, m, L.first_x, L.last_x, L.first_m, L.last_m, L.first_x_c_ss,
+                                         L.first_x_c_ps, L.last_x_c_ss, L.last_x_c_ps));
+        };
+        if (!(L.first_m < p.first_m)) refuse("first blade station x_F", settings.first_x, p.first_m);
+        if (!(p.kutta_m < L.last_m)) refuse("last blade station (the Kutta column) x_K", settings.kutta_x, p.kutta_m);
+        o.first_station = p.first_m;
+        o.first_cell = p.level.first_cell;
+        o.first_transition = p.level.first_transition;
+        o.last_transition = p.level.last_transition;
+        o.station_nodes = 0;  // not used by section 7
+    }
     const et::HGrid h = run_enigma(*p.section, o);
-    fill_passage(p, h, *p.section);
+    fill_passage(p, h, *p.section, cascade);
     return p;
 }
 

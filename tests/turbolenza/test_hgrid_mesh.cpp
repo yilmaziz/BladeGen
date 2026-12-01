@@ -1,5 +1,7 @@
 // ENIGMAgrid's H-grid of a TURBOlenza cascade as a GeneralMesh (HGridMesh.hpp), the general solver on it with the
 // exit rebuilt at every new beta_out (GeneralConfig::exit_mesh), and the grid family through build_case / run_case.
+// The touching layout (HGridLayout::Touching, 4d0a13c's grid) where a test names it; the default inside layout
+// (Aungier's blade stations) elsewhere; test_hgrid_inside.cpp tests what is particular to the inside layout.
 //   - The mesh on the user's NACA 65-(12A10)10 emery_base cascade (BladeGen's section) on four levels: valid
 //     (validate_mesh, the operator's face Jacobians, quality.metrics), the Kutta column at m'_K on both walls on every
 //     level with its cells kutta_cell / r^k, the segments, connections and tags as documented.
@@ -64,6 +66,19 @@ const Cascade& emery_cascade()
 }
 
 double nx(const GeneralMesh& m, int i, int j) { return m.blocks[0].x[m.blocks[0].at(i, j)]; }
+
+// the touching layout with 278247a's defaults (wall_cell 0.01 then)
+HGridSettings touching()
+{
+    HGridSettings s;
+    s.layout = HGridLayout::Touching;
+    s.wall_cell = 0.01;
+    return s;
+}
+
+// the first node of the downstream periodic line and the last of the upstream one
+int down_first(const HGridPassage& p) { return p.layout == HGridLayout::Inside ? p.i_te + 1 : p.i_te; }
+int up_last(const HGridPassage& p) { return p.layout == HGridLayout::Inside ? p.i_le - 1 : p.i_le; }
 double ny(const GeneralMesh& m, int i, int j) { return m.blocks[0].y[m.blocks[0].at(i, j)]; }
 
 GeneralConfig solver_config(double mach, double exit_deg, bool kutta)
@@ -84,11 +99,11 @@ GeneralConfig solver_config(double mach, double exit_deg, bool kutta)
 
 }  // namespace
 
-TEST_CASE("hgrid mesh: the emery cascade on four levels, the Kutta column at x_K on every level", "[turbolenza][hgrid]")
+TEST_CASE("hgrid mesh: the emery cascade on four levels, the Kutta column at x_K on every level (touching)", "[turbolenza][hgrid]")
 {
     const Cascade& c = emery_cascade();
-    const HGridSettings s;  // the defaults: x_K 0.99
-    const double mK = c.active.leading_edge_point.m + s.kutta_x_c * (c.active.trailing_edge_point.m - c.active.leading_edge_point.m);
+    const HGridSettings s = touching();  // the defaults: x_K 0.99
+    const double mK = c.active.leading_edge_point.m + s.kutta_x * (c.active.trailing_edge_point.m - c.active.leading_edge_point.m);
     int previous_nodes = 0;
     for (int level = 0; level < 4; ++level) {
         HGridSettings sl = s;
@@ -122,8 +137,8 @@ TEST_CASE("hgrid mesh: the emery cascade on four levels, the Kutta column at x_K
         // the column's nodes: suction on jmin (blade 0), pressure on jmax (blade 1), x/c near x_K
         CHECK(p.lower == Surface::Suction);
         CHECK(p.upper == Surface::Pressure);
-        CHECK(std::abs(p.kutta_x_c_lower - s.kutta_x_c) < 0.01);
-        CHECK(std::abs(p.kutta_x_c_upper - s.kutta_x_c) < 0.01);
+        CHECK(std::abs(p.kutta_x_c_lower - s.kutta_x) < 0.01);
+        CHECK(std::abs(p.kutta_x_c_upper - s.kutta_x) < 0.01);
         // segments, connections, tags (HGridMesh.hpp)
         REQUIRE(m.segments.size() == 8);
         CHECK(m.segments[1].kind == SegmentKind::Blade);
@@ -158,19 +173,26 @@ TEST_CASE("hgrid mesh: the emery cascade on four levels, the Kutta column at x_K
 TEST_CASE("hgrid mesh: the periodic lines at beta1 and beta_out, TURBOlenza's sign", "[turbolenza][hgrid]")
 {
     const Cascade& c = emery_cascade();
-    for (const auto& [b1, b2] : {std::pair{45.0, 15.0}, std::pair{30.0, -10.0}, std::pair{-20.0, 5.0}}) {
-        const HGridPassage p = build_hgrid_passage(c, HGridSettings{}, b1 * kDeg, b2 * kDeg, 0.127, 1.0, 1.0);
-        const GeneralMesh& m = p.mesh;
-        for (int j : {0, p.nj - 1}) {
-            const double up = (ny(m, p.i_le, j) - ny(m, 0, j)) / (nx(m, p.i_le, j) - nx(m, 0, j));
-            const double down = (ny(m, p.ni - 1, j) - ny(m, p.i_te, j)) / (nx(m, p.ni - 1, j) - nx(m, p.i_te, j));
-            CHECK(std::abs(up - std::tan(b1 * kDeg)) <= 1e-12);
-            CHECK(std::abs(down - std::tan(b2 * kDeg)) <= 1e-12);
-            // every node of the line on it (a straight line)
-            for (int i = 1; i < p.i_le; ++i)
-                CHECK(std::abs((ny(m, p.i_le, j) - ny(m, i, j)) - (nx(m, p.i_le, j) - nx(m, i, j)) * up) <= 1e-12);
+    for (const HGridLayout layout : {HGridLayout::Inside, HGridLayout::Touching})
+        for (const auto& [b1, b2] : {std::pair{45.0, 15.0}, std::pair{30.0, -10.0}, std::pair{-20.0, 5.0}}) {
+            HGridSettings s;
+            s.layout = layout;
+            const HGridPassage p = build_hgrid_passage(c, s, b1 * kDeg, b2 * kDeg, 0.127, 1.0, 1.0);
+            const GeneralMesh& m = p.mesh;
+            const int a = up_last(p), d = down_first(p);
+            INFO(hgrid_layout_name(layout) << " " << b1 << " / " << b2);
+            for (int j : {0, p.nj - 1}) {
+                const double up = (ny(m, a, j) - ny(m, 0, j)) / (nx(m, a, j) - nx(m, 0, j));
+                const double down = (ny(m, p.ni - 1, j) - ny(m, d, j)) / (nx(m, p.ni - 1, j) - nx(m, d, j));
+                CHECK(std::abs(up - std::tan(b1 * kDeg)) <= 1e-12);
+                CHECK(std::abs(down - std::tan(b2 * kDeg)) <= 1e-12);
+                // every node of the line on it (a straight line)
+                for (int i = 1; i < a; ++i)
+                    CHECK(std::abs((ny(m, a, j) - ny(m, i, j)) - (nx(m, a, j) - nx(m, i, j)) * up) <= 1e-12);
+                for (int i = d + 1; i < p.ni - 1; ++i)
+                    CHECK(std::abs((ny(m, i, j) - ny(m, d, j)) - (nx(m, i, j) - nx(m, d, j)) * down) <= 1e-12);
+            }
         }
-    }
     // the solver's angle has the same sign: a fixed-exit general solve at beta_out = 15 deg leaves at +15 deg,
     // atan2(W_theta, W_m) (the outlet relation Psi_x + T Psi_y = 0 prescribes the angle whatever the line's slope:
     // with the line's sign flipped this check still passes, measured; the slopes above are what catch that)
@@ -191,7 +213,11 @@ TEST_CASE("hgrid mesh: the periodic lines at beta1 and beta_out, TURBOlenza's si
 TEST_CASE("hgrid mesh: the exit rebuild moves only the downstream columns", "[turbolenza][hgrid]")
 {
     const Cascade& c = emery_cascade();
-    const HGridPassage p = build_hgrid_passage(c, HGridSettings{}, 45.0 * kDeg, 20.0 * kDeg, 0.127, 1.0, 1.0);
+    for (const HGridLayout layout : {HGridLayout::Inside, HGridLayout::Touching}) {
+    INFO(hgrid_layout_name(layout));
+    HGridSettings s;
+    s.layout = layout;
+    const HGridPassage p = build_hgrid_passage(c, s, 45.0 * kDeg, 20.0 * kDeg, 0.127, 1.0, 1.0);
     const HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);
     REQUIRE(q.ni == p.ni);
     REQUIRE(q.nj == p.nj);
@@ -205,9 +231,17 @@ TEST_CASE("hgrid mesh: the exit rebuild moves only the downstream columns", "[tu
         }
     CHECK(upstream_same);
     CHECK(downstream_moved);
+    const int d = down_first(q);
     for (int j : {0, p.nj - 1}) {
-        const double down = (ny(q.mesh, q.ni - 1, j) - ny(q.mesh, q.i_te, j)) / (nx(q.mesh, q.ni - 1, j) - nx(q.mesh, q.i_te, j));
+        const double down = (ny(q.mesh, q.ni - 1, j) - ny(q.mesh, d, j)) / (nx(q.mesh, q.ni - 1, j) - nx(q.mesh, d, j));
         CHECK(std::abs(down - std::tan(8.0 * kDeg)) <= 1e-12);
+    }
+    if (layout == HGridLayout::Inside) {  // hgrid.hpp section 7: the downstream nodes move along theta only
+        bool theta_only = true;
+        for (int j = 0; j < p.nj; ++j)
+            for (int i = p.i_te + 1; i < p.ni; ++i)
+                theta_only = theta_only && std::abs(nx(q.mesh, i, j) - nx(p.mesh, i, j)) <= 1e-15 * std::abs(nx(p.mesh, i, j));
+        CHECK(theta_only);
     }
     CHECK(q.mesh.tags.size() == p.mesh.tags.size());
     for (std::size_t t = 0; t < q.mesh.tags.size(); ++t) {
@@ -220,29 +254,30 @@ TEST_CASE("hgrid mesh: the exit rebuild moves only the downstream columns", "[tu
     const HGridPassage same = rebuild_hgrid_exit(p, p.exit_angle);
     CHECK(same.mesh.blocks[0].x == p.mesh.blocks[0].x);
     CHECK(same.mesh.blocks[0].y == p.mesh.blocks[0].y);
+    }
 }
 
-TEST_CASE("hgrid mesh: refusals", "[turbolenza][hgrid]")
+TEST_CASE("hgrid mesh: refusals (touching)", "[turbolenza][hgrid]")
 {
     const Cascade& c = emery_cascade();
     auto build = [&](const HGridSettings& s) { return build_hgrid_passage(c, s, 45.0 * kDeg, 15.0 * kDeg, 0.127, 1.0, 1.0); };
     for (double xk : {0.0, 1.0, -0.2, 1.3, std::nan("")}) {
-        HGridSettings s;
-        s.kutta_x_c = xk;
+        HGridSettings s = touching();
+        s.kutta_x = xk;
         CHECK_THROWS_AS(build(s), HGridError);
     }
     {
-        HGridSettings s;
-        s.kutta_x_c = 0.001;  // m'_K upstream of the LE split's least m' + cells: the first law cannot be formed
+        HGridSettings s = touching();
+        s.kutta_x = 0.001;  // m'_K upstream of the LE split's least m' + cells: the first law cannot be formed
         CHECK_THROWS_AS(build(s), HGridError);
     }
     {
-        HGridSettings s;
+        HGridSettings s = touching();
         s.aft_nodes = 2;  // ENIGMAgrid section 6: station_nodes >= 3
         CHECK_THROWS_AS(build(s), HGridError);
     }
     {
-        HGridSettings s;
+        HGridSettings s = touching();
         s.kutta_cell = 0.02;  // s_K + s_te above the aft length
         CHECK_THROWS_AS(build(s), HGridError);
     }
@@ -291,7 +326,7 @@ TEST_CASE("general solver: exit_mesh, on_pass and cancel", "[turbolenza][hgrid][
     const GeneralSolution s3 = solve_general(op, follow);
     REQUIRE(s3.converged);
     const GeneralMesh& m3 = s3.op->mesh();
-    const double down = (ny(m3, p.ni - 1, 0) - ny(m3, p.i_te, 0)) / (nx(m3, p.ni - 1, 0) - nx(m3, p.i_te, 0));
+    const double down = (ny(m3, p.ni - 1, 0) - ny(m3, down_first(p), 0)) / (nx(m3, p.ni - 1, 0) - nx(m3, down_first(p), 0));
     CHECK(std::abs(down - std::tan(s3.exit_angle)) <= 1e-12);
     std::printf("  beta_out: fixed mesh %.6f deg, mesh following beta_out %.6f deg (%d passes / %d)\n", fixed.exit_angle / kDeg,
                 s3.exit_angle / kDeg, fixed.iterations, s3.iterations);
@@ -342,7 +377,8 @@ TEST_CASE("case: the ENIGMAgrid H-grid family runs the general solver", "[turbol
     CHECK(r.records.back().final);
     // the reported mesh's downstream line lies at the reported beta_out
     const Grid& g = d.grid;
-    const double down = (g.node_y(g.n_m() - 1, 0) - g.node_y(c.hgrid->i_te, 0)) / (g.node_m(g.n_m() - 1, 0) - g.node_m(c.hgrid->i_te, 0));
+    const int i_down = down_first(*c.hgrid);
+    const double down = (g.node_y(g.n_m() - 1, 0) - g.node_y(i_down, 0)) / (g.node_m(g.n_m() - 1, 0) - g.node_m(i_down, 0));
     CHECK(std::abs(down - std::tan(d.exit_angle)) <= 1e-12);
     // the Kutta condition at the column: the tagged nodes' speeds agree to the tolerance
     REQUIRE(d.kutta_te);
@@ -392,7 +428,7 @@ TEST_CASE("case: what the H-grid family refuses", "[turbolenza][hgrid][case]")
     }
     {
         CaseSettings t = s;
-        t.hgrid.kutta_x_c = 1.0;
+        t.hgrid.kutta_x = 1.0;
         CHECK_THROWS_AS(build_case(t, b), CaseError);
     }
 }

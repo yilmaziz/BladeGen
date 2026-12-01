@@ -377,7 +377,23 @@ Open items of the general operator (independent review of 407b811, not settled):
 
 Why (the user's request): on Aungier's grids the Kutta condition sits at the last blade station, which moves toward
 the TE with refinement (x/c 0.988 to 0.9999), so beta_out drifts with the grid (emery 24.08 to 20.44 deg). The
-H-grid family puts the Kutta column at a fixed, user-given chord position x_K on every refinement level.
+H-grid family puts the Kutta column at a fixed, user-given axial position x_K (an axial fraction of the chord's
+axial extent, not x/c) on every refinement level.
+
+Update 2026-12-01 (second round, the user: "i want to control first and last nodes on the blade. they shouldnt cross
+the blade at single point"): `HGridSettings::layout`, default `Inside`: Aungier's rule (2003 Sec. 5.3, Fig. 5-5), the
+first blade station x_F and the last one x_K (= the Kutta column) are columns of constant m' that cut the suction and
+the pressure side at two distinct nodes; the walls run from x_F to x_K by one Vinokur law with exact end cells; the
+periodic lines are straight at beta1 / beta_out through the stations' mid-thickness points, with transition cells of
+their own width (first_transition, last_transition) to the stations; the nose and the tail lie outside the mesh
+(hgrid.hpp section 7).  `Touching` is the previous grid, bit for bit with 278247a's settings (a fingerprint test).
+The station limits (`hgrid_station_limits`) come from the C2 curves; x_F and x_K beyond them are refused, the message
+quoting them.  Level counts of the inside layout: the paired sqrt 2 rounding (levels two apart exactly x 2).  The
+designer's H-grid group previews every change (250 ms debounce, mesh only, refusals keep the last valid mesh).
+Observed (the session's exploration, not a study): with the transition as narrow as the wall's first cell (0.002 c)
+the general solve went sonic at the first interior node of the first station at M1 0.65 (M 1.83 at pass 0); with
+transitions 0.04 c and wall_cell 0.04 it converged (emery L0, beta_out 24.34 deg).  A Mach peak at that node remains
+(about 0.94 against 0.85 on the wall there); the transition narrows with the level (w / r^k), which was not studied.
 
 - `src/enigma`: ENIGMAgrid's H-grid and the modules it needs, ported from ENIGMAgrid `0864a8a` (`src/enigma/PORT.md`:
   what was ported, adapted and left out), plus one addition behind an option, the fixed column (hgrid.hpp section 6).

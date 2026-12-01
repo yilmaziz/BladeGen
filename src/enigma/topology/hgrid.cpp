@@ -286,6 +286,10 @@ void check_options(const HGridOptions& o) {
                                                    " must lie upstream of the last one, m' = " + number(*o.station));
         require(std::isfinite(o.first_cell) && o.first_cell > 0.0,
                 "first_cell must be finite and > 0, got " + number(o.first_cell));
+        require(std::isfinite(o.first_transition) && o.first_transition > 0.0,
+                "first_transition must be finite and > 0, got " + number(o.first_transition));
+        require(std::isfinite(o.last_transition) && o.last_transition > 0.0,
+                "last_transition must be finite and > 0, got " + number(o.last_transition));
     }
     require(2.0 * o.wall_cell < 1.0,
             "2 wall_cell must be below 1 (the inlet line), got wall_cell = " + number(o.wall_cell));
@@ -350,6 +354,7 @@ HGrid build_inside(const geometry::PlaneSection& section, const HGridOptions& o,
                    double pitch, const Vec2& le, const Vec2& te) {
     const double xf = *o.first_station, xk = *o.station;
     const double s_f = o.first_cell * chord, s_k = o.station_cell * chord;
+    const double w_f = o.first_transition * chord, w_k = o.last_transition * chord;
     check_station_column(section, xf, "first");
     check_station_column(section, xk, "last");
     const std::vector<Vec2> lo = inside_wall_nodes(walls.jmin, o.blade_nodes, xf, xk, s_f, s_k, "wall_jmin");
@@ -362,20 +367,20 @@ HGrid build_inside(const geometry::PlaneSection& section, const HGridOptions& o,
     const double mf = 0.5 * (lo.front()[1] + hi.front()[1]), mk = 0.5 * (lo.back()[1] + hi.back()[1]);
     const double inlet = o.inlet.value_or(section.leading_edge[0] - chord);
     const double outlet = o.outlet.value_or(section.trailing_edge[0] + chord);
-    require(std::isfinite(inlet) && inlet < xf - s_f,
+    require(std::isfinite(inlet) && inlet < xf - w_f,
             "the inlet " + number(inlet) + " must be finite and upstream of the last upstream periodic node at m' = " +
-                number(xf - s_f));
-    require(std::isfinite(outlet) && outlet > xk + s_k,
+                number(xf - w_f));
+    require(std::isfinite(outlet) && outlet > xk + w_k,
             "the outlet " + number(outlet) +
-                " must be finite and downstream of the first downstream periodic node at m' = " + number(xk + s_k));
+                " must be finite and downstream of the first downstream periodic node at m' = " + number(xk + w_k));
     const double ti = std::tan(o.inlet_angle), to = std::tan(o.outlet_angle);
-    const Vec2 pf{xf - s_f, mf - s_f * ti}, in{inlet, mf - (xf - inlet) * ti};
-    const Vec2 pk{xk + s_k, mk + s_k * to}, out{outlet, mk + (outlet - xk) * to};
+    const Vec2 pf{xf - w_f, mf - w_f * ti}, in{inlet, mf - (xf - inlet) * ti};
+    const Vec2 pk{xk + w_k, mk + w_k * to}, out{outlet, mk + (outlet - xk) * to};
     require(finite(in) && finite(out), "a periodic line's end point is not finite");
     const std::vector<Vec2> up =
-        periodic_line(pf, in, o.upstream_nodes, s_f / std::cos(o.inlet_angle), "the first station's");
+        periodic_line(pf, in, o.upstream_nodes, w_f / std::cos(o.inlet_angle), "the first transition's");
     const std::vector<Vec2> down =
-        periodic_line(pk, out, o.downstream_nodes, s_k / std::cos(o.outlet_angle), "the last station's");
+        periodic_line(pk, out, o.downstream_nodes, w_k / std::cos(o.outlet_angle), "the last transition's");
     const int i_le = o.upstream_nodes, i_te = i_le + o.blade_nodes - 1, ni = i_te + 1 + o.downstream_nodes;
     std::vector<Vec2> jmin(up.rbegin(), up.rend());
     jmin.insert(jmin.end(), lo.begin(), lo.end());

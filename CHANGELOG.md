@@ -1,19 +1,81 @@
 # Changelog
 
-## Unreleased — TURBOlenza: the blade-to-blade solver window (branch `feat/turbolenza`, in testing)
+## v1.0.5 — TURBOlenza: the blade-to-blade solver window; profile and NACA 65 additions
 
-### New
-- **TURBOlenza** (menu *TURBOlenza → TURBOlenza...*): Aungier's blade-to-blade compressible potential-flow
-  solver (2003, Ch. 5) for a planar cascade of one design layer, as its own window. The pages are pre-processing
-  (Blade, a copy of a layer with BladeGen's knobs; Cascade; Mesh; Solver), Run (one line per pass in the
-  terminal, live residuals) and post-processing (residuals, pressure / Mach contours with iso-lines, blade
-  loading). *Save results...* writes CSV, JSON and PNG files to a chosen folder.
-- `src/turbolenza`: the C++ port of the verified TURBOlenza v1 Python solver (`turbolenza.b2b` @ 67599a6),
-  with v1's cascade generation, grid generation (five standard levels; the first and last blade nodes inside
-  the passage, Aungier Fig. 5-5), discretization, density + Kutta loop and post-processing. It matches v1 to
-  round-off: on the M1 0.65 medium case, 254 passes and beta_out 23.5712 deg in both.
-- Parallel solve: OpenMP node loops and a choice of sparse direct solver, Eigen SparseLU or Intel MKL PARDISO
-  (when `mkl-devel` is installed), on 1 to 10 cores. See `docs/turbolenza/README.md`.
+### New: TURBOlenza (menu *TURBOlenza → TURBOlenza...*)
+- **The solver window.** Aungier's blade-to-blade compressible potential-flow solver (2003, Ch. 5) for a planar
+  cascade of one design layer, in its own window.
+  - Pre-processing pages: Blade (a copy of a layer, with BladeGen's knobs), Cascade, Mesh and Solver.
+  - Run: one line per pass in the terminal, with live residuals.
+  - Post-processing: residuals, pressure / Mach contours with iso-lines, blade loading.
+  - *Save results...* writes CSV, JSON and PNG files to a chosen folder.
+- **`src/turbolenza`.** The C++ port of the verified TURBOlenza v1 Python solver (`turbolenza.b2b` @ 67599a6): v1's
+  cascade generation, grid generation (five standard levels; the first and last blade nodes inside the passage,
+  Aungier Fig. 5-5), discretization, density + Kutta loop and post-processing. It matches v1 to round-off: on the
+  M1 0.65 medium case, both give 254 passes and beta_out 23.5712 deg.
+- **Parallel solve.** OpenMP node loops, and a choice of sparse direct solver: Eigen SparseLU, or Intel MKL
+  PARDISO when `mkl-devel` is installed. 1 to 10 cores; see `docs/turbolenza/README.md`.
+  - Measured on the Dunavant F10b case, more threads do not shorten a single run (the linear solve dominates),
+    and the results are bit-identical across thread counts. Run several cases at once instead.
+- **Mesh-independence study page.** The standard levels, or the ENIGMAgrid H-grid levels.
+- **Boundary layer.** Aungier (2003) Sec. 5.6, with two-way coupling by transpiration (Lighthill's displacement).
+  - Wake model: constant or marched.
+  - The station fraction f, and the boundary layer drawn on the contours.
+- **Aungier (2003) chapters 6, 7 and 8.**
+  - Ch. 6: cascade correlations.
+  - Ch. 7: the meridional through-flow analysis.
+  - Ch. 8: end-wall boundary layers and blockage.
+  - The integration adapters between them, and the axisymmetric stream sheet r(m), b(m) with rotating rows.
+- **Kutta forms.** The wall-speed Kutta condition (Aungier 2003 Eq. 5-34, the default), or the averaged TE velocity
+  of Aungier 2000 Eq. 13-58 as an option.
+- **Gostelow's rounded-TE closure** (ARC CP 872 Sec. 5), as a selectable TE condition.
+  - The surface pressure tangent at x/c 0.85 is extrapolated linearly to the TE plane, and a bracketed Brent
+    search over fixed-exit solves finds the exit angle where the extrapolated pressures meet.
+  - It is a study option: on the NACA 65-(12A10)10 at M1 0.65 it lies about 7 deg above Kutta, because the
+    inviscid aft pressure is far from linear there.
+- **ENIGMAgrid H-grid family** (a port of ENIGMAgrid 0864a8a: spacing, boundary curves, Coons fill, quality, H-grid),
+  solved by the general curvilinear operator.
+  - The first and last blade stations, x_F and x_K, sit inside the passage (Aungier's layout). The Kutta
+    condition is applied at x_K, at the same place on every level.
+  - The outlet follows beta_out during the Kutta loop.
+  - Live mesh preview, with the station limits near the LE and the TE.
+  - The old layout, whose walls end at single points, is kept as "touching".
+- **Post-processing indicators.** The equivalent diffusion ratio W_max/W2, the de Haller number W2/W1 and
+  Lieblein's diffusion factor DF, each with its separation guideline, shown on the contour plot. The LE
+  stagnation point and the Kutta station are marked.
+- **Save and load runs.** *Load run...* restores every input and the full solution without re-solving. Runs
+  saved now also write `case.json` and `solution.json`.
+- **Contour plot.** A *show grid* overlay draws the solution's own grid.
+- **Dunavant (1955) data.** The measured NACA 65-(12A10)10 loading as an optional overlay. The window opens on
+  the Dunavant section.
+
+### New: profile and NACA 65
+- **PS & Thickness tab.** One tab for the pressure side: the thickness law or direct (station, offset) control
+  points.
+  - A physical thickness readout and inverse targets (t_max, x/c of t_max), measured by inscribed circle.
+  - Two-dimensional dragging of the control points.
+  - Design file format 3; old files load unchanged.
+- **Edge circles.** The LE and TE circles of the edge construction, drawn in the Profile Section view.
+- **NACA 65 variant `herrig_round_te`.** The compressor-blade section of RM L51J16 / NACA Report 1368, with a
+  circular TE of radius 0.15 %, 1 % or 2 % of chord (a three-choice selector), also on the command line
+  (`--te-radius`).
+  - For the 0.15 % version the TE point lies beyond the nominal chord end. TURBOlenza then solves at the
+    corrected chord and solidity, keeps the nominal pitch, and shows both values.
+  - This assumes that Dunavant's 0.127 m is the nominal chord, which is not confirmed.
+
+### Known issues
+- **Aungier grids.** On a symmetric section at zero incidence, the Aungier solver gives beta_out 2–3 deg instead
+  of 0, and the general operator does not.
+  - Suspected cause: the periodic rows at the LE and TE transitions are built from one image only.
+  - Under investigation. It may bias every Aungier-grid result.
+- **H-grid refinement study.** The H-grid transition widths shrink with the level, so the levels do not refine one
+  geometry. Do not use an H-grid level study as a grid-convergence result yet.
+- **H-grid Kutta loop.** It needs 10–20 times more passes than on the Aungier grids.
+- **General vs Aungier solver.** On the same nodes the two move further apart as the grid is refined; the
+  general operator's verification is open.
+- **Herrig TE curvature.** The `herrig_round_te` 1 % and 2 % trailing edges have curvature wiggles: G1 joints and
+  a short mean-line blend. No spikes were seen in the Mach loading.
+- **Save dialog.** *Save results...* accepts only an existing folder: create the folder first.
 
 ## v1.0.4 — Stacking on a reference point (DLR variants 1 and 2, centre of gravity) and `bladegen export-sections`
 

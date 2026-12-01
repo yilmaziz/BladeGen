@@ -111,6 +111,14 @@ struct Layer
     [[nodiscard]] bool uses_custom() const { return method == Method::Custom || (method == Method::Naca65Custom && fitted_to); }
 };
 
+/// The Dunavant (1955) cascade section NACA 65-(12A10)10 as a NACA 65 + Custom layer: "Mid", span 0.5,
+/// the emery_base section (Cl0 1.2, t_max/c 0.10) with the custom parameters of fit_layer on it (fit RMS
+/// 0.000317045 c, Fair connectors), except the trailing edge, set to a round edge: radius 0.0015 c,
+/// stretch a/b 1, asymmetry 0, axis 25 deg, wedge SS 6.3063 deg / PS 0 deg, tension 1.  The fitted
+/// values are hard-coded to 10 significant digits (fit_layer takes seconds); stagger and solidity are
+/// the Layer defaults.  The TURBOlenza window's starting section.
+[[nodiscard]] Layer dunavant_naca65_12a10_layer();
+
 /// Re-stagger of the whole blade (see the file comment).
 struct Restagger
 {
@@ -177,7 +185,7 @@ struct BladeDesign
 };
 
 [[nodiscard]] nlohmann::json to_json(const BladeDesign& d);
-/// Reads "bladegen-design-2"; also "bladegen-design-1" (the v1.0.1 section designer: hub,
+/// Writes "bladegen-design-3"; reads it, "bladegen-design-2" (no PS mode: ThicknessLaw) and "bladegen-design-1" (the v1.0.1 section designer: hub,
 /// mid, tip; the 25 % / 75 % layers are blended from their neighbours).
 [[nodiscard]] BladeDesign design_from_json(const nlohmann::json& j);
 void write_design(const BladeDesign& d, const std::string& path);
@@ -292,6 +300,9 @@ struct Section2D
     Profile::CamberLine camber;
     std::string designation;          ///< "NACA 65-(12A10)10 (kovach_sandercock)" / "Custom"
     double le_radius = 0.0, te_radius = 0.0, area = 0.0;
+    /// NACA 65 herrig_round_te: the TE point's x in nominal chords (one chord of this section = te_point_x nominal
+    /// chords, Naca65Metadata::te_point_x); exactly 1 for every other section, custom ones included.
+    double te_point_x = 1.0;
     std::optional<double> deviation_rms; ///< NACA 65 + Custom: RMS distance custom -> NACA sides
     /// NACA 65 sections: equivalent circular-arc chi_LE, chi_TE [deg] (Aungier Eq. 4-6).  The
     /// A10 mean line's own slope is logarithmic at its ends, so its LE / TE tangent is steeper.
@@ -301,6 +312,9 @@ struct Section2D
     struct Control
     {
         std::vector<Vec2> le, ss, te, ps;
+        /// The construction's edge geometry (Profile2D::le_geometry / te_geometry, read only): the edge
+        /// circle has centre p_mid and radius b and passes through p_ss and p_ps.
+        Profile::EdgeGeometry le_edge{}, te_edge{};
     };
     std::optional<Control> control;
     std::optional<Profile::ThicknessSample> thickness_law;

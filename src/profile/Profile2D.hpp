@@ -78,7 +78,7 @@ struct ThicknessSample
     std::vector<double> xi;       ///< SS arc-length fraction
     std::vector<double> mprime;   ///< m' of the SS point
     std::vector<double> measured; ///< distance to the pressure side (NaN when no hit)
-    std::vector<double> law;      ///< thickness law t(xi)
+    std::vector<double> law;      ///< thickness law t(xi) (NaN in PsMode::DirectOffsets: not the construction)
 };
 
 class Profile2D
@@ -111,6 +111,9 @@ public:
     [[nodiscard]] double xi_max() const noexcept { return xi_max_; }
     [[nodiscard]] const std::vector<double>& xi_ctrl() const noexcept { return xi_ctrl_; }
     [[nodiscard]] const std::vector<Vec2>& ps_free_points() const noexcept { return ps_free_; }
+    /// The normal offsets d_k of the free PS control points as built: t(xi_k) (ThicknessLaw) or
+    /// ps.offsets (DirectOffsets).
+    [[nodiscard]] const std::vector<double>& ps_offsets() const noexcept { return ps_offsets_; }
 
     // ── the closed curve in the global parameter ─────────────────────────────
     [[nodiscard]] double period() const noexcept { return breaks_[4]; }
@@ -162,6 +165,7 @@ private:
     std::array<double, 5> breaks_{};
     double ss_len_ = 0.0, xi_max_ = 0.0;
     std::vector<double> xi_ctrl_;
+    std::vector<double> ps_offsets_;
     std::vector<Vec2> ps_free_;
 };
 

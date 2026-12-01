@@ -267,6 +267,14 @@ ordered_json export_naca65_cascade(const CascadeExportOptions& opt, const std::s
                              {"variant", Naca::to_string(opt.naca.variant)},
                              {"cl0", opt.naca.cl0},
                              {"t_max_over_c", opt.naca.t_max_over_c}}}};
+    if (opt.naca.variant == Naca::Variant::HerrigRoundTe) {
+        // herrig_round_te only (the other variants' output is unchanged): the TE radius in nominal chords and the TE
+        // point's x in the nominal frame.  `chord` below is BladeGen's (LE point to TE point), te_point_x nominal chords:
+        // nominal_chord = chord / te_point_x (= chord for 0.01 / 0.02).  The nominal chord is the tables' 0 .. 100 %.
+        j["source"]["naca"]["te_radius"] = opt.naca.te_radius;
+        j["source"]["naca"]["te_point_x"] = md.te_point_x;
+        j["source"]["naca"]["nominal_chord"] = opt.chord / md.te_point_x;
+    }
     j["units"] = {{"length", "m"}, {"angle", "rad"}};
     j["convention"] = {
         {"frame", "planar cascade: x axial (along the machine axis), y tangential (the pitch direction)"},

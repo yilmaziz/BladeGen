@@ -6,14 +6,16 @@
 //       C2 NURBS blade, trimmed solid, optional hub fillet; writes the blade and hub+blade
 //   bladegen fit <sides.csv> <out.json> [--ss x,y] [--ps x,y] [--negate-y] [--fairness w]
 //       inverse design from published coordinates (unstaggered frame)
-//   bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base] [--csv sides.csv] [--fit out.json]
+//   bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base|herrig_round_te] [--te-radius r]
+//                   [--csv sides.csv] [--fit out.json]
 //       parametric NACA 65-(cl0 A10) t/c section: quality report, side coordinates and curvature,
-//       optionally the custom profile parameters fitted to it (NACA 65 + Custom)
+//       optionally the custom profile parameters fitted to it (NACA 65 + Custom); --te-radius (herrig_round_te
+//       only, refused for the other variants): the TE circle radius / nominal chord, 0.0015, 0.01 (default) or 0.02
 //   bladegen export-sections <blade.json> --span s[,s...] [--out f.json] [--n-edge 40] [--n-body 160] [--channel-points 2001]
 //       versioned JSON (format "bladegen.sections") of the sections at the span fractions (0 = hub):
 //       SS / PS points LE -> TE in (m', theta) and (z, r, theta), LE / TE, streamline, channel, pitch
-//   bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base --chord c
-//            --stagger deg --solidity s [--stations 101] [--n-edge 40] [--out f.json]
+//   bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base|herrig_round_te --chord c
+//            --stagger deg --solidity s [--te-radius r] [--stations 101] [--n-edge 40] [--out f.json]
 //       the planar NACA 65 cascade section (axial x, tangential y), staggered, pitch = chord / solidity
 //   bladegen demo <out dir>
 //       writes the demo rotor definition and its STEP files
@@ -49,11 +51,13 @@ int usage()
                  "  bladegen profile <profile.json> [--csv curvature.csv]\n"
                  "  bladegen build <blade.json> <out.step> [--fillet R_mm] [--unit mm|m]\n"
                  "  bladegen fit <sides.csv> <out.json> [--ss x,y] [--ps x,y] [--negate-y] [--fairness w]\n"
-                 "  bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base] [--csv sides.csv] [--fit out.json]\n"
+                 "  bladegen naca65 <cl0> <t_max/c> [--variant kovach_sandercock|emery_base|herrig_round_te] [--te-radius r]\n"
+                 "                  [--csv sides.csv] [--fit out.json]\n"
                  "  bladegen export-sections <blade.json> --span s[,s...] [--out f.json] [--n-edge 40] [--n-body 160]\n"
                  "                           [--channel-points 2001]\n"
-                 "  bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base --chord c\n"
-                 "                           --stagger deg --solidity s [--stations 101] [--n-edge 40] [--out f.json]\n"
+                 "  bladegen export-sections naca65 <cl0> <t_max/c> --variant kovach_sandercock|emery_base|herrig_round_te --chord c\n"
+                 "                           --stagger deg --solidity s [--te-radius r] [--stations 101] [--n-edge 40]\n"
+                 "                           [--out f.json]\n"
                  "  bladegen demo <out dir>\n"
                  "  bladegen version\n");
     return 2;
@@ -177,17 +181,36 @@ int cmd_fit(int argc, char** argv)
     return 0;
 }
 
+double number(const std::string& s, const std::string& what);
+void check_known(const std::map<std::string, std::string>& opt, const std::vector<std::string>& known);
+
+/// --te-radius: herrig_round_te's TE circle radius (Naca65Params::te_radius; validate() accepts 0.0015, 0.01, 0.02).
+/// Refused for the other variants, which have no such parameter (the value would be ignored).
+void apply_te_radius(Naca::Naca65Params& p, const std::map<std::string, std::string>& opt)
+{
+    if (!opt.count("--te-radius")) return;
+    if (p.variant != Naca::Variant::HerrigRoundTe)
+        throw std::invalid_argument("--te-radius applies to --variant herrig_round_te only (not " + Naca::to_string(p.variant) + ")");
+    p.te_radius = number(opt.at("--te-radius"), "--te-radius");
+    p.validate();
+}
+
 int cmd_naca65(int argc, char** argv)
 {
     if (argc < 4) return usage();
     const auto opt = options(argc, argv, 4);
+    check_known(opt, {"--variant", "--te-radius", "--csv", "--fit"});
     Naca::Naca65Params p{std::stod(argv[2]), std::stod(argv[3]),
                          Naca::variant_from_string(opt.count("--variant") ? opt.at("--variant") : "kovach_sandercock")};
+    apply_te_radius(p, opt);
     const Naca::Naca65Section s(p);
     const auto& m = s.metadata();
     const auto q = Naca::check_quality(s);
     std::printf("%s (%s): t_max %.6f c at station %.4f, R_LE %.6f c, R_TE %.4f c\n", m.designation.c_str(),
                 Naca::to_string(p.variant).c_str(), m.max_thickness, m.max_thickness_station, m.le_radius, m.te_radius);
+    if (p.variant == Naca::Variant::HerrigRoundTe)
+        std::printf("herrig_round_te: TE_r %.4f c_nom, TE point x = %.9f c_nom (BladeGen chord = %.9f nominal chords)\n",
+                    p.te_radius, m.te_point_x, m.te_point_x);
     std::printf("equivalent arc: camber %.3f deg, chi_LE %.3f deg, chi_TE %.3f deg\n%s\n", Math::rad2deg(m.camber_angle),
                 Math::rad2deg(m.chi_le), Math::rad2deg(m.chi_te), q.summary().c_str());
     if (opt.count("--csv")) {
@@ -263,9 +286,10 @@ int cmd_export_sections(int argc, char** argv)
     if (std::string(argv[2]) == "naca65") {
         if (argc < 5) return usage();
         const auto opt = options(argc, argv, 5);
-        check_known(opt, {"--variant", "--chord", "--stagger", "--solidity", "--stations", "--n-edge", "--out"});
+        check_known(opt, {"--variant", "--te-radius", "--chord", "--stagger", "--solidity", "--stations", "--n-edge", "--out"});
         IO::CascadeExportOptions o;
         o.naca = {number(argv[3], "cl0"), number(argv[4], "t_max/c"), Naca::variant_from_string(required(opt, "--variant"))};
+        apply_te_radius(o.naca, opt);
         o.chord = number(required(opt, "--chord"), "--chord");
         o.stagger_deg = number(required(opt, "--stagger"), "--stagger");
         o.solidity = number(required(opt, "--solidity"), "--solidity");

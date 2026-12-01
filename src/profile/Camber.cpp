@@ -207,6 +207,8 @@ CamberLine camber_line(const std::vector<Vec2>& ss, const std::vector<Vec2>& ps,
         }
         out.thickness.push_back(k == 0 || k == m - 1 ? 0.0 : th);
     }
+    out.circle_x_first = x0 + rx.front() * (x1 - x0);
+    out.circle_x_last = x0 + rx.back() * (x1 - x0);
     c = std::move(out);
     const auto it = std::max_element(c.thickness.begin(), c.thickness.end());
     c.max_thickness = *it;

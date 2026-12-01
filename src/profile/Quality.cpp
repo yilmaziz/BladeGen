@@ -296,10 +296,13 @@ QualityReport check_quality(const Profile2D& prof, const QualityOptions& opt)
         }
         rep.min_thickness = std::min(rep.min_thickness, t);
     }
-    for (std::size_t i = 0; i < prof.xi_ctrl().size(); ++i)
-        if (thickness_law(prof.xi_ctrl()[i], prof.params().thickness, prof.xi_max()) <= 0.0)
-            rep.issues.push_back({Severity::Error, "thickness_law",
-                                  "thickness law is <= 0 at PS station " + std::to_string(i), prof.ps_free_points()[i]});
+    // the normal offsets of the free PS points as built (the law, or the direct offsets)
+    const bool law = prof.params().ps.mode == PsMode::ThicknessLaw;
+    for (std::size_t i = 0; i < prof.ps_offsets().size(); ++i)
+        if (prof.ps_offsets()[i] <= 0.0)
+            rep.issues.push_back({Severity::Error, law ? "thickness_law" : "ps_offset",
+                                  (law ? "thickness law is <= 0 at PS station " : "direct PS offset is <= 0 at PS station ") + std::to_string(i),
+                                  prof.ps_free_points()[i]});
 
     // m' must increase along both sides (no fold back)
     for (int sd = 0; sd < 2; ++sd) {

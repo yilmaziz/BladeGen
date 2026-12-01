@@ -1,0 +1,139 @@
+# Seeded mutations of the run file (RunFile.cpp, RunFileBladeGen.cpp) and of the window's load and show grid
+# (TurbolenzaWindow.cpp, TurbolenzaPages.cpp, TurbolenzaPlots.cpp), 2026-12-01.
+# Each: the source edited, the target rebuilt (MSVC release, /W4 /WX; test_turbolenza or bladegen_designer), the tests
+# run (bin\test_turbolenza.exe <spec>, or bin\bladegen_designer.exe --turbolenza-self-test offscreen), the source restored.
+# Library round 1 at 02873b8 (M1 - M15); M15's first form did not build (a lambda capture), so M1 and M15 ran again.
+# M1 in round 1 was KILLED by a fatal error (SIGSEGV in the loaded run's export: the reader then accepted a missing
+# field); 52f8f3c made the reader refuse fields not on the grid's nodes, and M1 ran again at 52f8f3c: a clean failure.
+# GUI round at 52f8f3c (G1 - G5).
+# Summary: M1 - M15 KILLED (M15 after its build fix); G1 - G5 KILLED.  NOT TRIED, and not covered as far as we can
+# tell: the window's runRecord storing the corrected chord as the nominal one; the self-test's layer has the factor
+# 1.0 exactly, where the two are equal (loaded_nominal_chord's own check is covered by M6 with the herrig_round_te
+# 0.15 % layer, in the library test).
+
+## library, round 1
+M1 SolutionData W_theta dropped from the member list (writer and reader)
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]
+  result: KILLED | test cases:  2 |  1 passed | 1 failed
+    run file: a two-way boundary-layer run saved, loaded, and run again
+M2 the string nan decoded as 0.0
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]
+  result: KILLED | test cases:   5 |   3 passed |  2 failed
+    run file: a two-way boundary-layer run saved, loaded, and run again
+    run file: an Aungier inviscid Kutta run (the Dunavant layer) saved, loaded, and
+M3 NaN written as null
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]
+  result: KILLED | test cases:   5 |   2 passed | 3 failed
+    run file: malformed and partial files are refused
+    run file: a two-way boundary-layer run saved, loaded, and run again
+    run file: an Aungier inviscid Kutta run (the Dunavant layer) saved, loaded, and
+M4 the rebuilt grid accepted without the comparison
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: malformed and partial files are refused
+M5 H-grid: only the case's (first) mesh, never the rebuilt one
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile][hgrid]
+  result: KILLED | test cases:  1 |  0 passed | 1 failed
+    run file: an ENIGMAgrid H-grid run saved, loaded, and run again
+M6 loaded_nominal_chord: the factor and chord checks removed
+  file src\turbolenza\RunFileBladeGen.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: the layer and its nominal chord round trip; the factor is applied
+M7 the strict reader accepts unknown keys
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: malformed and partial files are refused
+M8 older summary: a key not saved is reported present
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile][old]
+  result: KILLED | test cases:  1 |  0 passed | 1 failed
+    run file: an older run folder gives its inputs and history (RUNS/, read only)
+M9 older history: the exit angle left in degrees
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: malformed and partial files are refused
+M10 an integer field accepts a fraction
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: malformed and partial files are refused
+M11 export_run_state overwrites without being asked
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]
+  result: KILLED | test cases:   5 |   3 passed | 2 failed
+    run file: a two-way boundary-layer run saved, loaded, and run again
+    run file: an Aungier inviscid Kutta run (the Dunavant layer) saved, loaded, and
+M12 Gostelow: the nested Kutta run's grid not rebuilt
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile][gostelow]
+  result: KILLED | test cases:  1 |  0 passed |  1 failed
+    run file: a Gostelow run saved and loaded (its nested Kutta run too)
+M13 a Field's value count not checked against its shape
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: malformed and partial files are refused
+M14 the layer's fit_rms not read back
+  file src\turbolenza\RunFileBladeGen.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]~[viscous]
+  result: KILLED | test cases:   4 |   3 passed | 1 failed
+    run file: the layer and its nominal chord round trip; the factor is applied
+M15 the viscous chain candidate removed and the direct candidate always rebuilt from the case grid at the BL iteration 0 angle
+  file src\turbolenza\RunFile.cpp
+  result: BUILD FAILED
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\RunFile.cpp(1237): error C3493: herhangi bir varsayılan yakalama modu belirtilmediğinden 'r' örtük olarak yakalanamıyor
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\RunFile.cpp(1237): error C3493: herhangi bir varsayılan yakalama modu belirtilmediğinden 'r' örtük olarak yakalanamıyor
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\RunFile.cpp(1237): error C2326: 'auto BladeGen::Turbolenza::`anonymous-namespace'::rebuilt_grid::<lambda_4>::operator ()(void) const': işlev 'r' öğesine erişemiyor
+# restored; rebuilding
+# rebuild after restore: exit 0
+
+## library, again
+# M15 with its build fixed (the capture), at 02873b8:
+M15 the viscous chain candidate removed and the direct candidate always rebuilt from the case grid at the BL iteration 0 angle
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile][viscous]
+  result: KILLED | test cases:  1 |  0 passed | 1 failed
+    run file: a two-way boundary-layer run saved, loaded, and run again
+# M1 at 02873b8 again (the log's run of that tree; it was KILLED by the same SIGSEGV, 1 test case reported):
+M1 SolutionData W_theta dropped from the member list (writer and reader)
+  result: KILLED | test cases:  1 |  0 passed | 1 failed | SIGSEGV - Segmentation violation signal
+    run file: an Aungier inviscid Kutta run (the Dunavant layer) saved, loaded, and
+# M1 with the shape checks of 52f8f3c in the tree (committed right after this run; the log header said 02873b8):
+M1 SolutionData W_theta dropped from the member list (writer and reader)
+  file src\turbolenza\RunFile.cpp
+  test run: bin\test_turbolenza.exe [runfile]~[hgrid]~[gostelow]
+  result: KILLED | test cases:   5 |   2 passed | 3 failed
+    run file: malformed and partial files are refused
+    run file: an Aungier inviscid Kutta run (the Dunavant layer) saved, loaded, and
+    run file: a two-way boundary-layer run saved, loaded, and run again
+## designer
+G1 show grid: every passage copy drawn at k = 0 (no pitch offset)
+  file apps\designer\turbolenza\TurbolenzaPlots.cpp
+  test run: bin\bladegen_designer.exe --turbolenza-self-test
+  result: KILLED | exit 63 | bladegen_designer.exe : turbolenza self-test: the grid overlay is not the solution's grid
+G2 show grid: the toggle ignored
+  file apps\designer\turbolenza\TurbolenzaWindow.cpp
+  test run: bin\bladegen_designer.exe --turbolenza-self-test
+  result: KILLED | exit 63 | bladegen_designer.exe : turbolenza self-test: the contour plot has no grid overlay with show grid on
+G3 load: the case name not set
+  file apps\designer\turbolenza\TurbolenzaPages.cpp
+  test run: bin\bladegen_designer.exe --turbolenza-self-test
+  result: KILLED | exit 64 | bladegen_designer.exe : turbolenza self-test: the pages after the load do not give the run's settings
+G4 load: the H-grid knobs not set
+  file apps\designer\turbolenza\TurbolenzaPages.cpp
+  test run: bin\bladegen_designer.exe --turbolenza-self-test
+  result: KILLED | exit 64 | bladegen_designer.exe : turbolenza self-test: the pages after the load do not give the run's settings
+G5 older run: the previous solution kept (result_ not reset)
+  file apps\designer\turbolenza\TurbolenzaWindow.cpp
+  test run: bin\bladegen_designer.exe --turbolenza-self-test
+  result: KILLED | exit 66 | bladegen_designer.exe : turbolenza self-test: the older run did not restore its history only, with the notes on the 
+# restored; rebuilding
+# rebuild after restore: exit 0

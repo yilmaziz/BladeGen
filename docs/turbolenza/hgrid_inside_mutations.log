@@ -1,0 +1,146 @@
+# Seeded mutations of the H-grid's inside layout (hgrid.hpp section 7, HGridMesh.hpp) and of the touching layout's
+# fingerprint, 2026-12-01, branch feat/turbolenza.  Each entry: one source edit applied alone, its target rebuilt
+# (MSVC release, tools\win_dev.cmd's environment), the named test run, the edit reverted.  KILLED = the test failed
+# (exit != 0), as it must; SURVIVED = the test did not notice.  The test's FAIL / summary lines follow each entry.
+# Runner: the session's scratchpad mutate.py (not committed); the designer's live-preview mutations (D*) were run by
+# hand against the --turbolenza-self-test step 7b and are recorded at the end.
+E1 [KILLED] the transition width replaced by the wall cell
+  file src\enigma\topology\hgrid.cpp: "const double w_f = o.first_transition * chord, w_k = o.last_transition * chord;" -> "const double w_f = o.first_cell * chord, w_k = o.station_cell * chord;"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:146  x(h.i_le, 0) - x(h.i_le - 1, 0) ~ wf  (got 0.00499999999999993, expected 0.012, tol 1e-15)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:147  x(h.i_te + 1, 0) - x(h.i_te, 0) ~ wk  (got 0.00400000000000011, expected 0.01, tol 1e-15)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:148  y(h.i_le - 1, 0) ~ mf - wf * std::tan(o.inlet_angle)  (got 0.00607931595828537, expected 0.00129035829989354, tol 1e-15)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:149  y(h.i_te + 1, 0) ~ mk + wk * std::tan(o.outlet_angle)  (got 0.00847863231510971, expected 0.00694658078778348, tol 1e-15)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:164  x(h.i_le - 1, 0) - x(h.i_le - 2, 0) ~ wf  (got 0.005, expected 0.012, tol 1e-12)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:165  x(h.i_te + 2, 0) - x(h.i_te + 1, 0) ~ wk  (got 0.004, expected 0.01, tol 1e-12)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:256  refused([](HGridOptions& q) { q.outlet = 0.959; }, "downstream of the first downstream periodic node")
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:257  refused([](HGridOptions& q) { q.first_transition = 0.2; }, "uniform cell")
+E2 [KILLED] the upstream periodic line through the suction node, not the mid-thickness point
+  file src\enigma\topology\hgrid.cpp: "const double mf = 0.5 * (lo.front()[1] + hi.front()[1]), mk" -> "const double mf = lo.front()[1], mk"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:148  y(h.i_le - 1, 0) ~ mf - wf * std::tan(o.inlet_angle)  (got 0.006040358299888, expected 0.00129035829989354, tol 1e-15)
+E3 [KILLED] the periodic cell along the line not divided by cos(angle)
+  file src\enigma\topology\hgrid.cpp: "periodic_line(pf, in, o.upstream_nodes, w_f / std::cos(o.inlet_angle)" -> "periodic_line(pf, in, o.upstream_nodes, w_f"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:164  x(h.i_le - 1, 0) - x(h.i_le - 2, 0) ~ wf  (got 0.00990402737891613, expected 0.012, tol 1e-12)
+E4 [KILLED] the wall law's end cells swapped
+  file src\enigma\topology\hgrid.cpp: "math::vinokur_exact_cells(n, length, s_f, s_k)" -> "math::vinokur_exact_cells(n, length, s_k, s_f)"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:131  worst <= 1e-14
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:132  x(h.i_le + 1, 0) - x(h.i_le, 0) ~ sf  (got 0.00400000000000011, expected 0.005, tol 1e-13)
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:133  x(h.i_te, 0) - x(h.i_te - 1, 0) ~ sk  (got 0.005, expected 0.004, tol 1e-13)
+E5 [KILLED] the station column crossing count not checked
+  file src\enigma\topology\hgrid.cpp: "require(ns == 1 && np == 1," -> "require(ns >= 0 && np >= 0,"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:251  refused([](HGridOptions& q) { q.first_station = -0.01; }, "cuts the suction side's points 0 times")
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:252  refused([](HGridOptions& q) { q.station = 1.01; }, "cuts the suction side's points 0 times")
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:273  throws_invalid([&] { (void)build_hgrid(t, q); }, "pressure side's 2 times")
+E6 [KILLED] i_station one node off
+  file src\enigma\topology\hgrid.cpp: "std::move(walls.jmin), std::move(walls.jmax), chord, inlet, outlet, i_te};" -> "std::move(walls.jmin), std::move(walls.jmax), chord, inlet, outlet, i_te - 1};"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\enigma_test_hgrid_inside.exe -> exit 1
+    FAIL C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\enigma\test_hgrid_inside.cpp:114  h.i_station == h.i_te
+T1 [KILLED] the transition cell dropped (periodic segment to the first station)
+  file src\turbolenza\HGridMesh.cpp: "const int up_end = inside ? p.i_le - 1 : p.i_le," -> "const int up_end = p.i_le,"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(205): FAILED:
+    test cases:   4 |   3 passed | 1 failed
+    assertions: 108 | 107 passed | 1 failed
+T2 [KILLED] the leading-edge tags one node into the blade
+  file src\turbolenza\HGridMesh.cpp: "mesh.tags.push_back({EdgeKind::Leading, 0, p.lower, 0, p.i_le, 0});" -> "mesh.tags.push_back({EdgeKind::Leading, 0, p.lower, 0, p.i_le + 1, 0});"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(265): FAILED:
+    test cases:    4 |    3 passed |  1 failed
+    assertions: 1154 | 1138 passed | 16 failed
+T3 [SURVIVED] the paired sqrt 2 rounding off
+  file src\turbolenza\HGridMesh.cpp: "const bool paired = s.layout == HGridLayout::Inside &&" -> "const bool paired = false &&"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 0
+    All tests passed (1154 assertions in 4 test cases)
+T4 [KILLED] the limits' interval extended past breakpoints
+  file src\turbolenza\HGridMesh.cpp: "while (hi + 2 < bp.size() && valid(hi + 1)) ++hi;" -> "while (hi + 2 < bp.size()) ++hi;"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 3221225477
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(149): FAILED:
+    test cases:  1 |  0 passed | 1 failed
+    assertions: 19 | 18 passed | 1 failed
+T5 [KILLED] the limit refusal with <= instead of <
+  file src\turbolenza\HGridMesh.cpp: "if (!(p.kutta_m < L.last_m))" -> "if (!(p.kutta_m <= L.last_m))"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(190): FAILED:
+    test cases:    4 |    3 passed | 1 failed
+    assertions: 1151 | 1150 passed | 1 failed
+T6 [KILLED] the paired rounding applied to the touching layout
+  file src\turbolenza\HGridMesh.cpp: "const bool paired = s.layout == HGridLayout::Inside &&" -> "const bool paired = true &&"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe hgrid mesh: the touching layout is the grid of 278247a, bit for bit -> exit 2
+    No test cases matched '"hgrid mesh: the touching layout is the grid of 278247a"'
+    No test cases matched '"bit for bit"'
+T7 [KILLED] the inside on-side check against the other curve
+  file src\turbolenza\HGridMesh.cpp: "const ParametricBladeCurve* a = lower ? own_lo : own_up;" -> "const ParametricBladeCurve* a = lower ? own_up : own_lo;"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(205): FAILED:
+    test cases:   4 |   3 passed | 1 failed
+    assertions: 108 | 107 passed | 1 failed
+T8 [KILLED] the extremum scan of the limits at 1 sample per knot span (not 64)
+  file src\turbolenza\HGridMesh.cpp: "constexpr int kSamplesPerSpan = 64;" -> "constexpr int kSamplesPerSpan = 1;"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(162): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(166): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(179): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(182): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(194): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(195): FAILED:
+    test cases:    4 |    3 passed | 1 failed
+    assertions: 1154 | 1146 passed | 8 failed
+restored and rebuilt test_turbolenza: exit 0
+restored and rebuilt enigma_test_hgrid_inside: exit 0
+# T3 again after the level-count test was added (the first T3 SURVIVED: at 24 / 80 cells both roundings agree through L3)
+T3 [KILLED] the paired sqrt 2 rounding off
+  file src\turbolenza\HGridMesh.cpp: "const bool paired = s.layout == HGridLayout::Inside &&" -> "const bool paired = false &&"
+  run C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\build\windows-msvc-release\bin\test_turbolenza.exe [inside] -> exit 42
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(300): FAILED:
+    C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\tests\turbolenza\test_hgrid_inside.cpp(300): FAILED:
+    test cases:    5 |    4 passed | 1 failed
+    assertions: 1173 | 1171 passed | 2 failed
+restored and rebuilt test_turbolenza: exit 0
+# designer live-preview mutations (self-test step 7b)
+BASE [PASS] unmutated
+  run bladegen_designer --turbolenza-self-test <dir> --turbolenza-passes 20 -> exit 0
+    H-grid level                      :                        0  [user]  ratio 1.4142
+    family              : ENIGMAgrid H-grid (src/enigma, ENIGMAgrid 0864a8a), general solver
+    SOLVER FAILURE
+    status                    : failed: GeneralSolverError
+    Grid: ENIGMAgrid H-grid, general solver
+    mesh                      : ENIGMAgrid H-grid 131 x 25, blade stations inside (first 25, last = Kutta column 105), level 0, c_ref = 0.5 m, exit rebuilt at 36.091845580 deg
+    turbolenza self-test: H-grid run, 20 passes (GeneralSolverError: the general solve did not converge in 20 passes (density change 2.770e-04, velocity change 8.942e-04, eps_K 4.554e-01)), 19 exit rebuilds
+    turbolenza self-test OK: 11 + 22 files in C:\Users\ASUS\AppData\Local\Temp\claude\15005a7c5551b250\c6bb4a07-3747-40ed-9027-2f045b895595\scratchpad\hgrid2\st_BASE
+D1 [KILLED] no debounce: every change builds at once
+  file apps\designer\turbolenza\TurbolenzaPages.cpp: "if (preview_timer_) preview_timer_->start();  // (re)start the debounce" -> "if (!mesh_watch_->isRunning()) startMeshBuild(); else preview_pending_ = true;"
+  run bladegen_designer --turbolenza-self-test <dir> --turbolenza-passes 20 -> exit 51
+    SOLVER FAILURE
+    status                    : failed: CoupledNotConvergedError
+    turbolenza self-test: the H-grid mesh failed:
+D2 [KILLED] a refusal does not keep the last preview (the old error path: plot cleared)
+  file apps\designer\turbolenza\TurbolenzaPages.cpp: "if (!j.c && j.hgrid && mesh_case_ && mesh_case_->hgrid) {" -> "if (false) {"
+  run bladegen_designer --turbolenza-self-test <dir> --turbolenza-passes 20 -> exit 59
+    SOLVER FAILURE
+    status                    : failed: CoupledNotConvergedError
+    turbolenza self-test: H-grid 131 x 25, Kutta column i = 105 (x/c 0.99412 / 0.98687)
+    turbolenza self-test: H-grid live preview: 3 changes -> 1 build(s), x_K 0.9840 shown, solve none
+    turbolenza self-test: H-grid refused value: 1 build(s), last mesh kept NO, message ""
+    turbolenza self-test: a refused H-grid value did not keep the last mesh
+D3 [KILLED] programmatic updates not guarded
+  file apps\designer\turbolenza\TurbolenzaPages.cpp: "if (hg_programmatic_ || syncing_ || !family_" -> "if (syncing_ || !family_"
+  run bladegen_designer --turbolenza-self-test <dir> --turbolenza-passes 20 -> exit 60
+    SOLVER FAILURE
+    status                    : failed: CoupledNotConvergedError
+    turbolenza self-test: H-grid 131 x 25, Kutta column i = 105 (x/c 0.99412 / 0.98687)
+    turbolenza self-test: H-grid live preview: 3 changes -> 1 build(s), x_K 0.9840 shown, solve none
+    turbolenza self-test: H-grid refused value: 1 build(s), last mesh kept yes, message "Refused, the preview shows the last valid mesh: CaseError: the ENIGMAgrid H-grid cannot be used: the blade stations are "
+    turbolenza self-test: H-grid programmatic update: 1 build(s)
+    turbolenza self-test: a programmatic update of the H-grid controls started a build
+restored and rebuilt bladegen_designer: exit 0
+# note: D1 was killed by exit 51 (the self-test's first generateMesh found a build already running, started at once by the
+# family change without the debounce), before step 7b's one-build check (58) was reached.

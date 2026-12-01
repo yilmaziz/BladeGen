@@ -1,0 +1,58 @@
+================================================================
+SOLVER RESULT
+================================================================
+
+Case
+  name                      : dump
+  mode                      : coupled_kutta
+  status                    : converged
+  chord Reynolds number     : 1.32765e+06
+
+Convergence
+  converged                 : True
+  coupled passes            : 184 (+ final evaluation)
+  density error             : 3.894e-08
+  velocity error            : 1.585e-07
+  Kutta error eps_K         : 8.973e-06
+  Kutta residual            : +9.945e-04 m/s
+
+Flow
+  beta_in                   : 45.0000 deg
+  beta_out                  : 25.413205 deg
+  turning                   : 19.5868 deg
+  max Mach                  : 0.6593 at node (28, 0)
+  min/max density           : 0.994577 / 1.16677 kg/m^3
+  min/max pressure          : 75685.7 / 94645.5 Pa
+  min/max temperature       : 265.105 / 282.59 K
+
+Kutta condition (TE station i = 45)
+  form                      : wall speeds W_SS = W_PS (Aungier 2003 Eq. 5-34)
+  R_K, eps_K (of the form)  : +9.945e-04 m/s, 8.973e-06
+  wall speeds W_SS, W_PS    : 110.824157, 110.823163 m/s
+  averaged W~_SS, W~_PS     : 111.500338, 110.146987 m/s
+  wall angles beta0, beta1  : 8.9488, 15.4184 deg (eta = 0 / 1; SS on eta = 0)
+
+Surface
+  SS peak Mach              : 0.6593 at x/c = 0.2264
+  PS peak Mach              : 0.4087 at x/c = 0.1673
+  TE SS Mach                : 0.3292
+  TE PS Mach                : 0.3292
+
+Linear algebra
+  ||F Psi - Q||_inf         : 5.551e-16
+  solver                    : SparseLU (Eigen, COLAMD)
+
+Mass flow
+  mdot/depth                : 16.169008 kg/(m s)
+  source                    : derived from the inlet Mach number
+  max station error         : 3.691e-03
+  blade median error        : 4.460e-04
+
+Runtime
+  solver wall time          : 0.000 s
+  process CPU time          : 0.000 s
+  effective CPU cores       : 0.00
+  threads                   : 1
+  logical CPUs available    : 20
+
+================================================================

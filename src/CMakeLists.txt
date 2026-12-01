@@ -14,6 +14,8 @@ set(BLADEGEN_SOURCES
     profile/Profile2D.cpp
     profile/Quality.cpp
     profile/Camber.cpp
+    profile/PhysicalThickness.cpp
+    profile/PsOffsets.cpp
     blade/Meridional.cpp
     blade/Blade.cpp
     blade/FlowPath.cpp
@@ -37,3 +39,7 @@ target_link_libraries(bladegen_lib
     PUBLIC  Eigen3::Eigen bladegen::occt bladegen::json
     PRIVATE bladegen::compiler_flags)
 set_target_properties(bladegen_lib PROPERTIES OUTPUT_NAME bladegen_core)
+
+# The ENIGMAgrid port (src/enigma/PORT.md): the H-grid of TURBOlenza's general solver.
+add_subdirectory(enigma)
+add_subdirectory(turbolenza)

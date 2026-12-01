@@ -19,7 +19,10 @@ namespace BladeGen::Design {
 namespace {
 
 using json = nlohmann::json;
-constexpr const char* kFormat = "bladegen-design-2";
+// v3 adds the pressure-side construction mode and the direct offsets of every custom profile
+// ("ps.mode", "ps.offsets"); v2 files have neither and load in ThicknessLaw mode, unchanged.
+constexpr const char* kFormat = "bladegen-design-3";
+constexpr const char* kFormatV2 = "bladegen-design-2";
 constexpr const char* kFormatV1 = "bladegen-design-1";
 constexpr std::size_t kCacheSize = 48;
 
@@ -30,7 +33,8 @@ void require(bool ok, const std::string& msg)
 
 json naca_json(const Naca::Naca65Params& p)
 {
-    return {{"cl0", p.cl0}, {"t_max_over_c", p.t_max_over_c}, {"variant", Naca::to_string(p.variant)}};
+    // te_radius: read and written for every variant (used by herrig_round_te only); files without it keep the default
+    return {{"cl0", p.cl0}, {"t_max_over_c", p.t_max_over_c}, {"variant", Naca::to_string(p.variant)}, {"te_radius", p.te_radius}};
 }
 
 Naca::Naca65Params naca_from(const json& j)
@@ -39,6 +43,7 @@ Naca::Naca65Params naca_from(const json& j)
     p.cl0 = j.value("cl0", p.cl0);
     p.t_max_over_c = j.value("t_max_over_c", p.t_max_over_c);
     p.variant = Naca::variant_from_string(j.value("variant", Naca::to_string(p.variant)));
+    p.te_radius = j.value("te_radius", p.te_radius);
     return p;
 }
 
@@ -172,6 +177,29 @@ BladeDesign BladeDesign::naca65_defaults()
         d.layers.push_back(l);
     }
     return d;
+}
+
+Layer dunavant_naca65_12a10_layer()
+{
+    Layer l;
+    l.name = "Mid";
+    l.span = 0.5;
+    l.method = Method::Naca65Custom;
+    l.naca.cl0 = 1.2;
+    l.naca.t_max_over_c = 0.10;
+    l.naca.variant = Naca::Variant::EmeryBase;
+    l.fitted_to = l.naca;
+    l.fit_rms = 0.000317045;
+    auto& p = l.custom;
+    // fit_layer on the emery_base section (10 significant digits) ...
+    p.le = {0.01337318201, 1.278236942, -0.0005691068374, 26.89037105, 11.40009292, 24.17356494, 1.0};
+    p.ss = {0.09440852665, 0.530093883, 0.1764420393, 0.03812956324};
+    p.thickness = {0.1101629939, 0.4011045265, 0.03661794969, 0.003897554613, 0.675874757, 1.116709667, false};
+    p.ps = {0.02, 0.0529419751, {0.2, 0.45, 0.8}, Profile::PsMode::ThicknessLaw, {}};
+    p.connector = Profile::ConnectorMode::Fair;
+    // ... and a round trailing edge in place of the fitted one
+    p.te = {0.0015, 1.0, 0.0, 25.0, 6.3063, 0.0, 1.0};
+    return l;
 }
 
 std::string to_string(Restagger::Axis a)
@@ -369,7 +397,7 @@ BladeDesign design_from_json(const json& j)
         d.validate();
         return d;
     }
-    if (fmt != kFormat) throw std::invalid_argument("unknown design format '" + fmt + "'");
+    if (fmt != kFormat && fmt != kFormatV2) throw std::invalid_argument("unknown design format '" + fmt + "'");
     d.name = j.value("name", d.name);
     d.n_blades = j.value("n_blades", d.n_blades);
     d.mirror = j.value("mirror", d.mirror);
@@ -485,8 +513,8 @@ Section2D build_section2d(const Layer& layer, const Naca::Naca65Section* naca, c
         s.designation = layer.method == Method::Custom ? "Custom" : "NACA 65 + Custom (fitted)";
         s.le_radius = layer.custom.le.radius;
         s.control = Section2D::Control{prof.le_connector().ctrl(), prof.suction_side().ctrl(), prof.te_connector().ctrl(),
-                                       prof.pressure_side().ctrl()};
-        s.thickness_law = prof.thickness(120);
+                                       prof.pressure_side().ctrl(), prof.le_geometry(), prof.te_geometry()};
+        s.thickness_law = prof.thickness(120);  // its law curve is NaN in DirectOffsets mode (not the construction)
         s.xi_max = prof.xi_max();
         s.te_radius = layer.custom.te.radius;
         if (layer.method == Method::Naca65Custom && naca) {
@@ -505,7 +533,8 @@ Section2D build_section2d(const Layer& layer, const Naca::Naca65Section* naca, c
         if (!naca) throw std::logic_error("build_section2d: NACA 65 layer without its section");
         s.quality = Naca::check_quality(*naca);
         s.loop = naca->sample_loop(mesh.n_edge, mesh.n_body);
-        s.designation = naca->metadata().designation + " (" + Naca::to_string(layer.naca.variant) + ")";
+        s.designation = Naca::section_label(*naca);
+        s.te_point_x = naca->metadata().te_point_x;
         s.le_radius = naca->metadata().le_radius;
         s.te_radius = naca->metadata().te_radius;
         s.equivalent_arc_deg = std::array<double, 2>{Math::rad2deg(naca->metadata().chi_le), Math::rad2deg(naca->metadata().chi_te)};

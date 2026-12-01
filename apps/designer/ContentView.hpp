@@ -9,6 +9,8 @@
 #include "design/DesignSolid.hpp"
 
 #include <QFutureWatcher>
+#include <QPointF>
+#include <QVector>
 #include <QStackedWidget>
 #include <QWidget>
 
@@ -50,6 +52,11 @@ enum class Content
 };
 
 [[nodiscard]] QString contentName(Content c);
+
+/// n + 1 points (the last repeats the first) of the edge circle of an edge geometry: centre p_mid,
+/// radius b (Profile2D's construction; with stretch_ab != 1 the nominal edge is an ellipse of
+/// semi-axes a along V and b, but the circle through P_SS and P_PS is what is drawn).
+[[nodiscard]] QVector<QPointF> edgeCirclePoints(const BladeGen::Profile::EdgeGeometry& g, int n = 120);
 [[nodiscard]] QList<QList<Content>> contentGroups();  ///< for the menus (separators between groups)
 
 enum class HAxis { MeridionalFraction, MPrime, Meridional, ChordFraction };
@@ -75,6 +82,9 @@ public:
     static constexpr int kSsHandle = 1000, kPsHandle = 2000;
     /// As if the user dragged control point `id` to p (self-test).
     void simulateDrag(int id, QPointF p) { dragControlPoint(id, p, true); }
+    [[nodiscard]] const PlotWidget* plotWidget() const { return plot_; }  ///< self-test
+    /// One move of a drag (done = false) or its release (done = true) (self-test).
+    void simulateDragMove(int id, QPointF p, bool done) { dragControlPoint(id, p, done); }
     /// 3D Solid: every blade around the annulus (else one blade on one pitch of the walls).
     void setAnnulus(bool on);
     /// 3D Solid: the exact OCCT solid (trimmed B-spline solid, built on a worker thread in about
@@ -97,6 +107,8 @@ signals:
     void titleChanged(const QString& t);
     /// The view changed the design (a dragged control point); `done` on release.
     void designEdited(bool done);
+    /// A control-point move was refused (the last accepted state stays): why.
+    void dragRefused(const QString& why);
 
 private:
     void showMenu(const QPoint& global);

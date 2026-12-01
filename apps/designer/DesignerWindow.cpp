@@ -1,6 +1,7 @@
 #include "DesignerWindow.hpp"
 
 #include "ParameterPanel.hpp"
+#include "turbolenza/TurbolenzaWindow.hpp"
 #include "design/DesignSolid.hpp"
 
 #include <QApplication>
@@ -84,6 +85,7 @@ DesignerWindow::DesignerWindow()
     });
     connect(panel_, &ParameterPanel::activeLayerChanged, this, [this] { refreshViews(); });
     connect(panel_, &ParameterPanel::fitRequested, this, &DesignerWindow::startFit);
+    connect(panel_, &ParameterPanel::thicknessSectionWanted, this, &DesignerWindow::showThicknessAndSection);
     connect(&engine_, &Engine::finished, this, &DesignerWindow::onResult, Qt::QueuedConnection);
 
     buildMenus();
@@ -147,6 +149,10 @@ void DesignerWindow::buildMenus()
     view->addAction("&Default layout", this, &DesignerWindow::defaultLayout);
     view->addAction("Zoom fit all", this, [this] { refreshViews(true); });
 
+    auto* tl = menuBar()->addMenu("T&URBOlenza");
+    tl->addAction("&TURBOlenza...", this, [this] { openTurbolenza(); })
+        ->setToolTip("the blade-to-blade potential-flow solver on a copy of one layer (its own window)");
+
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("&About", this, [this] {
         QMessageBox::about(this, "BladeGen Designer",
@@ -176,6 +182,15 @@ void DesignerWindow::buildMenus()
     tb->addAction("Export STEP", this, &DesignerWindow::exportStep);
 }
 
+TurbolenzaWindow* DesignerWindow::openTurbolenza()
+{
+    if (!turbolenza_) turbolenza_ = new TurbolenzaWindow(s_, this);  // its own top-level window, closed with the designer
+    turbolenza_->show();
+    turbolenza_->raise();
+    turbolenza_->activateWindow();
+    return turbolenza_;
+}
+
 ContentView* DesignerWindow::addView(Content c)
 {
     auto* v = new ContentView(s_, c);
@@ -185,6 +200,7 @@ ContentView* DesignerWindow::addView(Content c)
     connect(v, &ContentView::titleChanged, sub, &QMdiSubWindow::setWindowTitle);
     connect(v, &ContentView::newViewWanted, this, [this](Content cc) { addView(cc); });
     connect(v, &ContentView::meshPointsWanted, this, &DesignerWindow::meshPointsDialog);
+    connect(v, &ContentView::dragRefused, this, [this](const QString& why) { panel_->showPsStatus(why, true); });
     connect(v, &ContentView::designEdited, this, [this](bool done) {
         dirty_ = true;
         updateTitle();
@@ -257,6 +273,34 @@ void DesignerWindow::arrangeGrid()
     }
 }
 
+void DesignerWindow::showThicknessAndSection()
+{
+    // the first open view of each content, or a new one
+    auto find = [this](Content c) -> QMdiSubWindow* {
+        for (auto* w : mdi_->subWindowList(QMdiArea::CreationOrder))
+            if (auto* v = qobject_cast<ContentView*>(w->widget()); v && !w->isHidden() && v->content() == c) return w;
+        addView(c);
+        return mdi_->subWindowList(QMdiArea::CreationOrder).back();
+    };
+    QMdiSubWindow* left = find(Content::ThicknessCurrent);
+    QMdiSubWindow* right = find(Content::ProfileSection);
+    grid_n_ = 0;  // a free layout: the equal-size grid no longer follows the viewport
+    const QSize a = mdi_->viewport()->size();
+    const int half = a.width() / 2;
+    left->showNormal();
+    right->showNormal();
+    left->setGeometry(0, 0, half, a.height());
+    right->setGeometry(half, 0, a.width() - half, a.height());
+    // the thickness over the chord-frame x/c, the coordinate of the Physical mode and of the section view
+    if (auto* v = qobject_cast<ContentView*>(left->widget())) {
+        v->haxis = HAxis::ChordFraction;
+        v->refresh(true);
+    }
+    left->raise();
+    right->raise();
+    mdi_->setActiveSubWindow(right);
+}
+
 bool DesignerWindow::eventFilter(QObject* o, QEvent* e)
 {
     if (o == mdi_->viewport() && e->type() == QEvent::Resize && grid_n_ > 0) arrangeGrid();
@@ -273,6 +317,7 @@ void DesignerWindow::onResult()
 {
     s_.result = engine_.latest();
     refreshViews();
+    panel_->resultUpdated();
     updateIssues();
     if (!s_.result) return;
     QStringList maps;

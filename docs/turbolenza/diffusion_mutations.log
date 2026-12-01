@@ -1,0 +1,110 @@
+# Seeded mutations of Diffusion.hpp / Diffusion.cpp / Case.cpp (the indicators and the stagnation point), 2026-12-01.
+# Each: the source edited, test_turbolenza rebuilt (MSVC release, /W4 /WX), bin\test_turbolenza.exe [diffusion] run, the source restored.
+# Round 1 at 8981660; round 2 at 9f065e9, after the two tests added for M7 / M8 (M6's first form left an unused
+# capture, a /WX build failure, so it ran again as '- 0.0 * W_theta dm').
+
+## round 1
+M1 DF sign (- |dW_theta| term)
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    7 passed | 3 failed
+    diffusion: a symmetric section at zero incidence, and incidence moving the
+    diffusion: the closed forms on a synthetic velocity triangle
+    diffusion: the station mass average and the indicators from fields
+
+M2 sigma omitted in DF
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    8 passed | 2 failed
+    diffusion: the closed forms on a synthetic velocity triangle
+    diffusion: the station mass average and the indicators from fields
+
+M3 W1 and W2 swapped (DH and DF of the indicators)
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    8 passed | 2 failed
+    diffusion: a symmetric section at zero incidence, and incidence moving the
+    diffusion: the station mass average and the indicators from fields
+
+M4a off-by-one threshold: DF >= 0.6
+  file src\turbolenza\Diffusion.hpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: the guideline flags at, below and above each threshold
+
+M4b off-by-one threshold: DH <= 0.72
+  file src\turbolenza\Diffusion.hpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: the guideline flags at, below and above each threshold
+
+M4c off-by-one threshold: D_eq >= 2
+  file src\turbolenza\Diffusion.hpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: the guideline flags at, below and above each threshold
+
+M5 stagnation side swapped
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    7 passed |  3 failed
+    diffusion: a symmetric section at zero incidence, and incidence moving the
+    diffusion: the dividing-streamline trace on synthetic periodic columns
+    diffusion: the stagnation continuation on a circular nose
+
+M6 mass flux without the W_theta dm term
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: BUILD FAILED
+    egen\Library\include -external:W0 /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++latest -MD /fp:precise /W4 /permissive- /Zc:__cplusplus /utf-8 /EHsc /bigobj /external:anglebrackets /external:W0 /wd4251 /wd4275 /WX -openmp /showIncludes /Fosrc\turbolenza\CMakeFiles\turbolenza_core.dir\Diffusion.cpp.obj /Fdsrc\turbolenza\CMakeFiles\turbolenza_core.dir\turbolenza_core.pdb /FS -c C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\Diffusion.cpp
+C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\Diffusion.cpp(161): error C2220: �u uyar� bir hata olarak de�erlendirildi
+C:\Users\ASUS\Documents\BladeGen-wt\feat-turbolenza\src\turbolenza\Diffusion.cpp(161): warning C4189: 'dm': yerel de�i�ken ba�lat�ld� ancak ba�vurulmad�
+ninja: build stopped: subcommand failed.
+
+
+M7 wrong station: W1 at station 1
+  file src\turbolenza\Case.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: SURVIVED | All tests passed (1041 assertions in 10 test cases)
+    
+
+M8 surface-speed zero with W_ss / W_ps swapped
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: SURVIVED | All tests passed (1041 assertions in 10 test cases)
+    
+
+M9 trace not moved back by k pitches
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:  10 |   6 passed | 4 failed
+    diffusion: a symmetric section at zero incidence, and incidence moving the
+    diffusion: both families on emery, finite indicators and consistent stagnation
+    diffusion: the dividing-streamline trace on synthetic periodic columns
+    diffusion: the run report and run_summary.json of 98b96d9 are unchanged (new
+
+M10 W_max over the pressure-side wall (ss_j -> other wall)
+  file src\turbolenza\Case.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: both families on emery, finite indicators and consistent stagnation
+
+## round 2 (M6 reformulated; M7, M8 after the new tests)
+M6 mass flux without the W_theta dm term
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: the station mass average and the indicators from fields
+
+M7 wrong station: W1 at station 1
+  file src\turbolenza\Case.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: both families on emery, finite indicators and consistent stagnation
+
+M8 surface-speed zero with W_ss / W_ps swapped
+  file src\turbolenza\Diffusion.cpp
+  test run: bin\test_turbolenza.exe [diffusion]
+  result: KILLED | test cases:   10 |    9 passed | 1 failed
+    diffusion: the dividing-streamline trace on synthetic periodic columns
+

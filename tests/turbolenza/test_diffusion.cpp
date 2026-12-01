@@ -8,7 +8,7 @@
 //     as incidence grows (both families), emery Aungier against the H-grid, finite indicators on both families;
 //   - regression: every run_summary.json leaf and every report line of 98b96d9 (tests/turbolenza/regression) is
 //     still there, with the same value; only new keys / blocks are added.
-// Seeded mutations: docs/turbolenza/diffusion_mutations.log.
+// Seeded mutations (12, all killed after round 2): docs/turbolenza/diffusion_mutations.log.
 #include "CascadeFixture.hpp"
 
 #include "turbolenza/BladeGenSource.hpp"

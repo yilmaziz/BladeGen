@@ -36,6 +36,9 @@ Work through the tree on the left, top to bottom:
 6. **Post-processing.** After a run these open as separate windows:
    - **Residuals:** the same history, drawn once.
    - **Contours:** pressure or Mach, filled, with iso-lines and the periodic copies.
+     A readout box shows D_eq, de Haller and DF with their guidelines (OK / EXCEEDED in text and colour),
+     and markers show the LE stagnation point and the Kutta station (see "Diffusion indicators and
+     stagnation point" below).
    - **Blade loading:** Mach, p or Dunavant's S against x/c. A two-way run shows the coupled
      loading, with the inviscid one (BL iteration 0) dashed beside it (a check box).
    - **Boundary layer:** H, θ/c, δ*/c, c_f or Re_θ of both surfaces, with transition (o) and
@@ -174,6 +177,73 @@ Measured on 2026-11-24 (hidden test `[.rotor]`): the default design's Mid layer,
 - Absolute frame at the far exit: P0 ratio 1.0730, T0 ratio 1.0203, alpha_out -21.08 deg.
 - Euler work 5884.94 J/kg = cp Delta T0.
 - Inviscid, so isentropic: 1.0203^3.5 = 1.0730.
+
+## Diffusion indicators and stagnation point (not in v1)
+
+`src/turbolenza/Diffusion.hpp` has the definitions. It is post-processing only: the solve is the same with or
+without it. Both grid families report the values in the run report, in `run_summary.json` (new keys under
+`results`: `diffusion_indicators`, `diffusion_indicators_uncoupled`, `stagnation_point`, `rear_stagnation`) and in
+the contour plot's readout box.
+
+| Indicator (inviscid solution) | Definition here | Exceeded when | Source |
+|---|---|---|---|
+| Equivalent diffusion ratio D_eq | W_max / W2 | D_eq > 2 | Lieblein (1959), J. Basic Eng. 81: NOT OPENED |
+| de Haller number DH | W2 / W1 | DH < 0.72 | de Haller (1953): NOT OPENED |
+| Diffusion factor DF | 1 - W2/W1 + \|W_theta1 - W_theta2\| / (2 sigma W1) | DF > 0.6 | Lieblein, Schwenk, Broderick (1953), NACA RM E53D01: NOT OPENED |
+
+- The guideline values are the user's table. A value equal to its threshold is OK.
+- D_eq is the ratio formed from the computed velocity distribution. It is not Lieblein's correlation estimate.
+- W_max is the largest |W| on the suction-surface wall nodes of the meshed blade stations. It is not the
+  field maximum.
+- W1 and W2 are mass averages over the far-inlet station (i = 0) and the far-exit station (the last one).
+  Each segment is weighted by its flux rho (W_m dy - W_theta dm). W_m and W_theta are averaged, and W is
+  formed from them. The spread of the node speeds about W is reported. On the planar cascade it is below
+  1e-3 (emery, M1 0.5: 5e-4 inlet, 2e-4 exit).
+- sigma is the solver's (`Cascade::solidity`). For herrig_round_te 0.15 % it is the corrected
+  te_point_x sigma_nom, which the window passes.
+- Layer mode (a stream sheet) is refused, with a note. The station weights would need b r, and DF the
+  radius-weighted form.
+- In a two-way BL run, the reported indicators are those of the final inviscid solve of the coupling (the
+  displacement-corrected potential flow), and they are labelled so. BL iteration 0 (uncoupled) is reported
+  beside them.
+
+**LE stagnation point.** Neither grid meshes the nose ahead of the first blade station. The point is
+therefore estimated in four steps:
+
+1. The dividing streamline psi = psi(i_F, 0) is traced through the upstream columns. Periodic copies are
+   moved back by k pitches. A column whose cut lies inside the blade ends the trace.
+2. The trace is continued linearly from its last two points to the C2 contour. This is the reported point.
+3. Two other estimates are formed: a quadratic continuation, and the zero of the surface speed q (+W on the
+   SS, -W on the PS) between the two wall nodes of the first blade station.
+4. The uncertainty is the largest difference between the reported point and these two estimates. The side
+   is called resolved only when |s| exceeds the uncertainty.
+
+The reported quantities are x/c and y/c (chord frame, SS +y), the surface, and the arc length s from the
+LE point (+ SS / - PS).
+
+The rear is not resolved. The Kutta condition at the Kutta (TE) station stands in for it. Its two wall
+nodes are reported and drawn.
+
+Measured on 2026-12-01 (emery, beta1 45 deg, M1 0.5, signed s in chords):
+
+| grid | linear (reported) | quadratic | surface speed | continuation length |
+|---|---|---|---|---|
+| Aungier very_coarse | -0.0140 | -0.0107 | +0.0105 | 0.051 |
+| Aungier coarse | -0.0101 | -0.0079 | +0.0098 | 0.038 |
+| Aungier medium | -0.0079 | -0.0064 | +0.0089 | 0.030 |
+| Aungier fine | -0.0070 | -0.0057 | +0.0077 | 0.025 |
+| H-grid L0 | +0.0056 | +0.0057 | +0.0154 | 0.005 |
+| H-grid L1 | +0.0041 | +0.0046 | +0.0159 | 0.015 |
+| H-grid L2 | +0.0033 | +0.0035 | +0.0162 | 0.007 |
+
+- On Aungier's grid the continuation starts 0.025 to 0.05 c ahead of the nose, and the linear estimate lies
+  on the PS. On the H-grid it starts 0.005 to 0.015 c ahead, and the estimate lies on the SS. The incidence
+  to kappa_le is about -3 deg, so the H-grid's side is the expected one.
+- Aungier's estimate is therefore reported with its side NOT RESOLVED (uncertainty 0.025 c on
+  very_coarse). The two families agree within the sum of their uncertainties.
+- On a symmetric section at zero incidence, the H-grid gives s = 0 to 1e-16.
+- Aungier's grid gives beta_out 2.96 deg (very_coarse) and 2.00 deg (medium) on that symmetric case. This is
+  an open finding about that solver, not about the estimate.
 
 ## Building with PARDISO
 

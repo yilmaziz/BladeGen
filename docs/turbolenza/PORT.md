@@ -395,6 +395,18 @@ the general solve went sonic at the first interior node of the first station at 
 transitions 0.04 c and wall_cell 0.04 it converged (emery L0, beta_out 24.34 deg).  A Mach peak at that node remains
 (about 0.94 against 0.85 on the wall there); the transition narrows with the level (w / r^k), which was not studied.
 
+Update 2026-12-01 (third round, the user's values from the designer's H-grid group): the defaults of `HGridSettings`
+(and so of the designer's controls, which read them) are Inside, 25 / 81 / 22 / 25 nodes (upstream / blade /
+downstream / across), x_F 0.01 with s_F = 0.017001 c and w_F = 0.015 c, x_K 0.99 with s_K = 0.007501 c and
+w_K = 0.04 c, wall_cell 0.047 pitch, level 0, r = sqrt 2 (stored exactly in `HGridSettings`; the designer's 4-decimal spin box shows 1.4142, and QDoubleSpinBox
+rounds its value to its decimals, so a run from the designer reads r = 1.4142 back: not verified here, unchanged).
+The touching-only knobs are unchanged (aft_nodes 5, le_cell 0.004 c, te_cell 0.002 c); with them the Touching
+layout refuses the new default kutta_cell on emery at stagger 33 deg (s_K + s_te = 0.009501 c is not below the aft
+length 0.008387 c from the column to the TE split), so Touching needs a smaller kutta_cell.  The touching tests and the
+fingerprint set every knob of 278247a explicitly (downstream_nodes 25, kutta_cell 0.002, wall_cell 0.01).  The
+exploration quoted above was made with the previous defaults (s_F = s_K = 0.002 c, w_F = w_K = 0.04 c, wall_cell
+0.04, 25 downstream nodes).
+
 - `src/enigma`: ENIGMAgrid's H-grid and the modules it needs, ported from ENIGMAgrid `0864a8a` (`src/enigma/PORT.md`:
   what was ported, adapted and left out), plus one addition behind an option, the fixed column (hgrid.hpp section 6).
 - `HGridMesh.hpp`: the planar cascade's H-grid as a `GeneralMesh` (segments, periodic pairs, LE tags at the LE split,

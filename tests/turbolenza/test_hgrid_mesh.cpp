@@ -67,12 +67,24 @@ const Cascade& emery_cascade()
 
 double nx(const GeneralMesh& m, int i, int j) { return m.blocks[0].x[m.blocks[0].at(i, j)]; }
 
-// the touching layout with 278247a's defaults (wall_cell 0.01 then)
+// the touching layout with 278247a's defaults, every knob it reads set explicitly (the defaults changed since:
+// wall_cell 0.047, downstream_nodes 22, kutta_cell 0.007501)
 HGridSettings touching()
 {
     HGridSettings s;
     s.layout = HGridLayout::Touching;
+    s.upstream_nodes = 25;
+    s.blade_nodes = 81;
+    s.downstream_nodes = 25;
+    s.across_nodes = 25;
+    s.aft_nodes = 5;
+    s.le_cell = 0.004;
+    s.te_cell = 0.002;
     s.wall_cell = 0.01;
+    s.kutta_x = 0.99;
+    s.kutta_cell = 0.002;
+    s.refinement_ratio = std::numbers::sqrt2;
+    s.samples = 801;
     return s;
 }
 
@@ -175,8 +187,8 @@ TEST_CASE("hgrid mesh: the periodic lines at beta1 and beta_out, TURBOlenza's si
     const Cascade& c = emery_cascade();
     for (const HGridLayout layout : {HGridLayout::Inside, HGridLayout::Touching})
         for (const auto& [b1, b2] : {std::pair{45.0, 15.0}, std::pair{30.0, -10.0}, std::pair{-20.0, 5.0}}) {
-            HGridSettings s;
-            s.layout = layout;
+            // touching: 278247a's knobs (the default kutta_cell 0.007501 c does not fit its aft length: refused)
+            const HGridSettings s = layout == HGridLayout::Touching ? touching() : HGridSettings{};
             const HGridPassage p = build_hgrid_passage(c, s, b1 * kDeg, b2 * kDeg, 0.127, 1.0, 1.0);
             const GeneralMesh& m = p.mesh;
             const int a = up_last(p), d = down_first(p);
@@ -215,8 +227,8 @@ TEST_CASE("hgrid mesh: the exit rebuild moves only the downstream columns", "[tu
     const Cascade& c = emery_cascade();
     for (const HGridLayout layout : {HGridLayout::Inside, HGridLayout::Touching}) {
     INFO(hgrid_layout_name(layout));
-    HGridSettings s;
-    s.layout = layout;
+    // touching: 278247a's knobs (the default kutta_cell 0.007501 c does not fit its aft length: refused)
+    const HGridSettings s = layout == HGridLayout::Touching ? touching() : HGridSettings{};
     const HGridPassage p = build_hgrid_passage(c, s, 45.0 * kDeg, 20.0 * kDeg, 0.127, 1.0, 1.0);
     const HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);
     REQUIRE(q.ni == p.ni);

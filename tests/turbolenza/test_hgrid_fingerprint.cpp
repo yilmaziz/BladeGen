@@ -74,9 +74,20 @@ TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a, bit for bit",
                                   {257, 49, 0xcfcca1c65b302d72ull, 0x47415337050e4421ull},
                                   {363, 69, 0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull}};
     for (int level = 0; level < 4; ++level) {
-        HGridSettings s;
+        HGridSettings s;  // 278247a's defaults, every knob the touching layout reads, set explicitly
         s.layout = HGridLayout::Touching;
-        s.wall_cell = 0.01;  // 278247a's default (0.04 since)
+        s.upstream_nodes = 25;
+        s.blade_nodes = 81;
+        s.downstream_nodes = 25;  // 22 since 2026-12-01
+        s.across_nodes = 25;
+        s.aft_nodes = 5;
+        s.le_cell = 0.004;
+        s.te_cell = 0.002;
+        s.wall_cell = 0.01;       // 0.047 since 2026-12-01
+        s.kutta_x = 0.99;
+        s.kutta_cell = 0.002;     // 0.007501 since 2026-12-01
+        s.refinement_ratio = std::numbers::sqrt2;
+        s.samples = 801;
         s.level = level;
         const HGridPassage p = build_hgrid_passage(c, s, 45.0 * kDeg, c.kappa_te, 0.127, 1.0, 1.0);
         const HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);

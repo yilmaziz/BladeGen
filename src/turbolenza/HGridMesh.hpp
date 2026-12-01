@@ -13,10 +13,17 @@
 /// HGridLayout::Touching: the layout of 4d0a13c (the walls from ENIGMAgrid's LE split to its TE split, both walls and
 /// both periodic lines meeting there in one point, the Kutta column inside the walls; hgrid.hpp sections 1 to 6),
 /// bit for bit with 278247a's settings (test "hgrid mesh: the touching layout is the grid of 278247a, bit for bit";
-/// 278247a's defaults differ from today's only in wall_cell, 0.01 then, 0.04 now).  The text below describes both
+/// 278247a's defaults differ from today's in wall_cell (0.01 then, 0.047 now), downstream_nodes (25 then, 22 now)
+/// and kutta_cell (0.002 then, 0.007501 now); the touching tests set 278247a's values explicitly).  The text below describes both
 /// unless it names one.
-/// The defaults (2026-12-01, the engineer's choice, to be confirmed by the user): Inside, x_F 0.01, x_K 0.99, wall
-/// cells s_F = s_K = 0.002 c, transitions w_F = w_K = 0.04 c, wall_cell 0.04, 25 / 81 / 25 / 25 nodes.
+/// The defaults (2026-12-01, the user's values from the designer's H-grid group): Inside, x_F 0.01, x_K 0.99, wall
+/// cells s_F = 0.017001 c, s_K = 0.007501 c, transitions w_F = 0.015 c, w_K = 0.04 c, wall_cell 0.047 pitch,
+/// 25 / 81 / 22 / 25 nodes (upstream / blade / downstream / across), level 0, r = sqrt 2 (stored exactly).  The
+/// touching-only knobs keep their values (aft_nodes 5, le_cell 0.004 c, te_cell 0.002 c); with them the Touching
+/// layout refuses the default kutta_cell on emery at stagger 33 deg (s_K + s_te = 0.009501 c is not below the aft
+/// length 0.008387 c), so Touching needs a smaller kutta_cell (278247a's 0.002).  The exploration quoted
+/// below was made with the previous defaults (s_F = s_K = 0.002 c, w_F = w_K = 0.04 c, wall_cell 0.04, 25
+/// downstream nodes).
 ///
 /// The passage (enigma/topology/hgrid.hpp, sections 1 to 5): one block, i along +m' from the inlet to the outlet,
 /// j along +theta from the lower periodic boundary to the upper one; jmin = the upstream periodic line, the +theta
@@ -145,21 +152,21 @@ struct HGridSettings
     HGridLayout layout = HGridLayout::Inside;  ///< Inside (Aungier, the default) or Touching (4d0a13c's grid)
     int upstream_nodes = 25;    ///< Inside: inlet point to the last node before x_F; Touching: to the LE split
     int blade_nodes = 81;       ///< Inside: x_F to x_K along each wall; Touching: LE split to TE split (both included)
-    int downstream_nodes = 25;  ///< Inside: first node after x_K to the outlet point; Touching: TE split to the outlet
+    int downstream_nodes = 22;  ///< Inside: first node after x_K to the outlet point; Touching: TE split to the outlet
     int across_nodes = 25;      ///< j: jmin to jmax
     int aft_nodes = 5;          ///< Touching: of blade_nodes, from the Kutta column to the TE split (>= 3)
     double le_cell = 0.004;     ///< Touching: first m' step at the LE split (and of the upstream line), chords
     double te_cell = 0.002;     ///< Touching: last m' step at the TE split (and of the downstream line), chords
-    double wall_cell = 0.04;    ///< first cell across at both walls, a fraction of the pitch (inlet and outlet lines);
-                                ///< 0.04 since 2026-12-01 (nearly uniform at 25 nodes; 4d0a13c's default was 0.01)
+    double wall_cell = 0.047;   ///< first cell across at both walls, a fraction of the pitch (inlet and outlet lines);
+                                ///< 0.047 since 2026-12-01, the user's value (0.04 before; 4d0a13c's default was 0.01)
     double first_x = 0.01;      ///< Inside: the first blade station x_F, an AXIAL fraction of the chord (not x/c)
-    double first_cell = 0.002;  ///< Inside: the wall's first m' step at x_F, chords
-    double first_transition = 0.04;  ///< Inside: the m' width of the transition cell before x_F (and the upstream
+    double first_cell = 0.017001;  ///< Inside: the wall's first m' step at x_F, chords
+    double first_transition = 0.015;  ///< Inside: the m' width of the transition cell before x_F (and the upstream
                                      ///< line's last cell), chords
     double last_transition = 0.04;   ///< Inside: the m' width of the transition cell after x_K (and the downstream
                                      ///< line's first cell), chords
     double kutta_x = 0.99;      ///< the Kutta column (Inside: the last blade station) x_K, an AXIAL fraction (not x/c)
-    double kutta_cell = 0.002;  ///< the m' step on both sides of the Kutta column, chords
+    double kutta_cell = 0.007501;  ///< the m' step on both sides of the Kutta column, chords
     int level = 0;              ///< refinement level k >= 0
     double refinement_ratio = std::numbers::sqrt2;  ///< r: cells times r^k, cell sizes divided by r^k
     int samples = 801;          ///< points per blade side sampled from the C2 curves

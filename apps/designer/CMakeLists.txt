@@ -40,7 +40,14 @@ if(BLADEGEN_BUILD_TESTS)
     endif()
     add_test(NAME designer_self_test
              COMMAND bladegen_designer --self-test ${CMAKE_BINARY_DIR}/test_output/designer)
-    set_tests_properties(designer_self_test PROPERTIES ENVIRONMENT "${_env}" PASS_REGULAR_EXPRESSION "view renders OK" TIMEOUT 300)
+    # under the sanitizers the full self-test takes ~300 s alone (12 s in Release): 900 s there, as
+    # designer_turbolenza_self_test has (docs/turbolenza/ci_tolerances_v1.0.6.md, section 5)
+    if(BLADEGEN_ENABLE_ASAN)
+        set(_self_test_timeout 900)
+    else()
+        set(_self_test_timeout 300)
+    endif()
+    set_tests_properties(designer_self_test PROPERTIES ENVIRONMENT "${_env}" PASS_REGULAR_EXPRESSION "view renders OK" TIMEOUT ${_self_test_timeout})
     add_test(NAME designer_turbolenza_self_test
              COMMAND bladegen_designer --turbolenza-self-test ${CMAKE_BINARY_DIR}/test_output/turbolenza_ui)
     set_tests_properties(designer_turbolenza_self_test PROPERTIES ENVIRONMENT "${_env}" PASS_REGULAR_EXPRESSION "turbolenza self-test OK" TIMEOUT 900)

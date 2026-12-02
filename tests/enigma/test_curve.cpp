@@ -577,7 +577,7 @@ void test_circular_arc() {
     CHECK((tilted.control_points()[2] == Vec2{-p0[1], p0[0]}));
     CHECK((tilted.control_points()[4] == Vec2{-p0[0], -p0[1]}));
     CHECK((tilted.control_points()[8] == p0));
-    if (0.3 + 2 * kPi - 0.3 == 2 * kPi) CHECK((tilted.evaluate(1.0) == tilted.evaluate(0.0)));
+    if constexpr (0.3 + 2 * kPi - 0.3 == 2 * kPi) CHECK((tilted.evaluate(1.0) == tilted.evaluate(0.0)));
     // an ellipse from non-orthonormal axes: (x / 2)^2 + y^2 = r^2
     const Curve2 ell = Curve2::circular_arc(kO2, Vec2{2.0, 0.0}, kY2, 1.5, 0.1, 5.0);
     for (int k = 0; k <= 100; ++k) {

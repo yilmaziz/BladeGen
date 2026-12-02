@@ -511,5 +511,5 @@ TEST_CASE("run file: an older run folder gives its inputs and history (RUNS/, re
         std::printf("    convergence history: %zu passes, last BL iteration %d, last final %d\n", h.size(), h.empty() ? -1 : h.back().bl_iteration,
                     h.empty() ? -1 : h.back().final ? 1 : 0);
     }
-    CHECK(fs::last_write_time(runs / "run_summary.json") == stamp);  // read only
+    CHECK((fs::last_write_time(runs / "run_summary.json") == stamp));  // read only (not decomposed: libc++'s file clock has an __int128 rep, which Catch2 cannot print)
 }

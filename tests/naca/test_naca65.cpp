@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -460,13 +461,20 @@ TEST_CASE("herrig_round_te: refused outside the published construction", "[naca]
 TEST_CASE("kovach_sandercock and emery_base: unchanged by the herrig variant (fingerprints)", "[naca][herrig]")
 {
     // sample_loop(40, 160) of the sections before the herrig variant was added (BladeGen 3cc7315, MSVC):
-    // A = sum x_i (i + 1) + y_i (i + 7), K = sum kappa_i (i mod 13 + 1).  Identical to 17 digits there; a
-    // relative 1e-12 here, for other compilers' libm.
-    struct F { Variant v; double cl0, t, A, K, tmax, h97; };
-    const F f[] = {{Variant::KovachSandercock, 1.2, 0.10, 50770.470819762901, 128470.73161663044, 0.09996105019372159, 0.0099123644585679058},
-                   {Variant::KovachSandercock, 0.8, 0.08, 49539.716949777881, 158775.19192904056, 0.079968840154977266, 0.0094303393215607947},
-                   {Variant::EmeryBase, 1.2, 0.10, 50857.079992262326, 59165.098500709195, 0.09996105019372159, 0.0015497498523008477},
-                   {Variant::EmeryBase, 0.8, 0.08, 49643.587230329482, 89696.020116915272, 0.079968840154977266, 0.0012397998818406781}};
+    // A = sum x_i (i + 1) + y_i (i + 7), K = sum kappa_i (i mod 13 + 1).  Identical to 17 digits there.  Relative
+    // bounds per section, about 10 x the largest deviation measured (docs/turbolenza/ci_tolerances_v1.0.6.md,
+    // section 4): an MSVC /arch:AVX2 /fp:contract build (every a * b + c rounded once) and AppleClang on arm64
+    // (multiply-adds contracted by default) round differently; the Kovach TE (the taper's tangency to the TE
+    // circle) amplifies it, moving kovach 0.8 / 0.08's samples by up to 5.5e-11 c (2.5e5 eps, x = 0.995).
+    //   kovach 1.2 / 0.10: A 1.3e-12 (FMA build) -> 1.5e-11; K 4.7e-12 -> 1e-10 (the former bound, 21 x)
+    //   kovach 0.8 / 0.08: A 1.04e-11 (AppleClang; FMA 1.0e-11) -> 1e-10 (9.6 x); K 8.1e-10 (both) -> 1e-8 (12 x)
+    //   emery 1.2 / 0.10:  A 1.3e-12 (FMA build) -> 1.5e-11 (the former 1e-12 is below it); K 1.0e-11 -> 1e-10 (10 x)
+    //   emery 0.8 / 0.08:  A 4.2e-13 (FMA build) -> 5e-12 (the former 1e-12 only 2.4 x); K 4.1e-12 -> 1e-10 (24 x)
+    struct F { Variant v; double cl0, t, A, K, tmax, h97, epsA, epsK; };
+    const F f[] = {{Variant::KovachSandercock, 1.2, 0.10, 50770.470819762901, 128470.73161663044, 0.09996105019372159, 0.0099123644585679058, 1.5e-11, 1e-10},
+                   {Variant::KovachSandercock, 0.8, 0.08, 49539.716949777881, 158775.19192904056, 0.079968840154977266, 0.0094303393215607947, 1e-10, 1e-8},
+                   {Variant::EmeryBase, 1.2, 0.10, 50857.079992262326, 59165.098500709195, 0.09996105019372159, 0.0015497498523008477, 1.5e-11, 1e-10},
+                   {Variant::EmeryBase, 0.8, 0.08, 49643.587230329482, 89696.020116915272, 0.079968840154977266, 0.0012397998818406781, 5e-12, 1e-10}};
     for (const auto& e : f) {
         Naca65Params p;
         p.cl0 = e.cl0;
@@ -481,8 +489,10 @@ TEST_CASE("kovach_sandercock and emery_base: unchanged by the herrig variant (fi
             A += c.xy[i].x() * double(i + 1) + c.xy[i].y() * double(i + 7);
             K += c.kappa[i] * double(i % 13 + 1);
         }
-        CHECK(A == Approx(e.A).epsilon(1e-12));
-        CHECK(K == Approx(e.K).epsilon(1e-10));
+        std::printf("herrig fingerprints %s %.1f / %.2f: A %.3e, K %.3e relative (bounds %.1e, %.1e)\n",
+                    to_string(e.v).c_str(), e.cl0, e.t, std::abs(A - e.A) / e.A, std::abs(K - e.K) / e.K, e.epsA, e.epsK);
+        CHECK(A == Approx(e.A).epsilon(e.epsA));
+        CHECK(K == Approx(e.K).epsilon(e.epsK));
         CHECK(s.metadata().max_thickness == Approx(e.tmax).epsilon(1e-13));
         CHECK(s.half_thickness(0.97) == Approx(e.h97).epsilon(1e-13));
         CHECK(s.metadata().te_point_x == 1.0);

@@ -7,7 +7,8 @@
 //   - solver runs: a symmetric section at zero incidence (Aungier family), the point moving toward the pressure side
 //     as incidence grows (both families), emery Aungier against the H-grid, finite indicators on both families;
 //   - regression: every run_summary.json leaf and every report line of 98b96d9 (tests/turbolenza/regression) is
-//     still there, with the same value; only new keys / blocks are added.
+//     still there, with the same value (numbers within a derived floating-point bound, see kRegressionTol; the
+//     /environment/ metadata is this build's); only new keys / blocks are added.
 // Seeded mutations (12, all killed after round 2): docs/turbolenza/diffusion_mutations.log.
 #include "CascadeFixture.hpp"
 
@@ -17,13 +18,16 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <Eigen/Core>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -112,6 +116,198 @@ std::vector<std::string> lines_of(const std::string& text)
         out.push_back(l);
     }
     return out;
+}
+
+// The 98b96d9 regression's bound on a numeric leaf: |now - ref| <= kRegressionTol * max(|ref|, scale), where the
+// scale is the magnitude of the quantities the leaf is formed from (a residual W_ss - W_ps of two ~110 m/s wall
+// speeds carries their rounding, not its own size's).  kRegressionTol = 65536 eps = 1.46e-11.  The solve is a
+// fixed-point iteration stopped by its tolerances (density and Kutta 1e-5); on every platform measured it stops
+// after the same number of passes (184 Aungier, compared exactly below), so the leaves differ only by the rounding
+// carried through the passes: 1- and 4-ulp changes of the inlet Mach number or the chord move them by at most
+// 300 eps of their scale, an MSVC /arch:AVX2 /fp:contract build by 2259 eps, the CI platforms by 7363 eps
+// (GCC 13 / glibc) and 5575 eps (MSVC 19.44 / Windows Server 2022), all at the TE flow angle beta0 or beta1 of the
+// Kutta form (an angle from two nearly equal wall-speed vectors).  65536 eps: the power of two at least 8 x the
+// largest (8.9 x 7363 eps); docs/turbolenza/ci_tolerances_v1.0.6.md, section 2.  Integers (pass counts, station
+// indices), strings and booleans are compared exactly: a platform that needed another pass would differ by the last
+// pass's change (~1e-7), far outside the bound.
+constexpr double kRegressionTol = 65536.0 * std::numeric_limits<double>::epsilon();
+constexpr double kEps = std::numeric_limits<double>::epsilon();
+
+// Rounding-floor diagnostics: leaves whose value is itself rounding, checked on their own terms, |now| <= bound,
+// not against 98b96d9's value (docs/turbolenza/ci_tolerances_v1.0.6.md, section 2):
+//   * ||F Psi - Q||_inf of the final solve (/results/final_pass/linear_residual, the report's "||F Psi - Q||_inf"):
+//     a backward-stable sparse LU leaves |r| <= k eps S with S = ||F||_inf ||Psi||_inf + ||Q||_inf, the scale of
+//     the system: S >= 5.8 (Aungier, 1035 unknowns) and S >= 3.0 (H-grid, 2991 unknowns) over every pass of these
+//     runs (measured, ENIGMAgrid's LinearSolver instrumented locally).  Measured r / (eps S): <= 0.99 (Aungier) and
+//     <= 2.22 (H-grid) over all passes locally; final pass 0.41 .. 0.62 (Aungier: local, FMA build, GCC CI, MSVC
+//     CI) and 1.01 .. 1.10 (H-grid: local, FMA build).  k = 16: 7.2 x the largest.
+//   * the H-grid family's mass-flow errors |flux / mdot - 1| (/results/final_pass/mass_flow_error_max,
+//     /results/mass_flow/max_station_error, the report's "max station error"): the general scheme conserves the
+//     mass flow exactly (the flux telescopes the psi differences), so the error is the rounding of a sum of 24
+//     positive segment fluxes ((N - 1) u), of the psi differences (2 u |psi| / |dpsi| per term, ~48 u in all) and
+//     of the products (~10 u): ~82 u = 41 eps.  Measured: 1 eps (local), 0 (FMA build).  Bound 128 eps = 2.8e-14:
+//     3.1 x that estimate.  These are floors in the H-grid family only; the Aungier family's errors (3.7e-3) are
+//     discretisation errors, compared as the other leaves.
+// Both the value and 98b96d9's must be within the bound (a changed reference is caught as well as a changed run).
+constexpr double kLinearFloorK = 16.0;
+constexpr double kMassFlowFloor = 128.0 * kEps;
+
+struct Floors
+{
+    double linear = 0.0;  ///< the bound on ||F Psi - Q||_inf of this family
+    bool mass_flow = false;  ///< the mass-flow errors are rounding (the H-grid family)
+};
+
+double leaf_scale(const std::string& key)
+{
+    auto has = [&](const char* s) { return key.find(s) != std::string::npos; };
+    if (has("normalized")) return 1.0;  // eps_K, normalized residuals: dimensionless
+    if (has("_m_s") || has("speed_") || has("velocity") || has("kutta_residual") || has("/kutta_te/W")) return 250.0;  // m/s
+    if (has("pressure")) return 1.0e5;      // Pa
+    if (has("temperature")) return 300.0;   // K
+    if (has("_deg")) return 90.0;           // deg
+    if (has("mass_flow_per_depth") || has("per_depth_kg_m_s")) return 20.0;  // kg / (m s)
+    if (has("reynolds")) return 1.0e6;
+    return 1.0;  // Mach numbers, densities [kg/m^3], chords, rad, relative changes and errors
+}
+
+bool mass_flow_error_key(const std::string& key)
+{
+    return key == "/results/final_pass/mass_flow_error_max" || key == "/results/mass_flow/max_station_error" ||
+           key == "/results/final_pass/mass_flow_error_blade_median" || key == "/results/mass_flow/blade_median_error";
+}
+
+struct Deviation
+{
+    double ratio = 0.0, ref = 0.0, now = 0.0;  ///< the largest |now - ref| / bound
+    std::string key;
+};
+
+void compare_leaf(const std::string& key, const nlohmann::json& ref, const nlohmann::json& now, const Floors& floors,
+                  Deviation& worst)
+{
+    if (ref.is_array() && now.is_array() && ref.size() == now.size()) {
+        for (std::size_t k = 0; k < ref.size(); ++k)
+            compare_leaf(key + "/" + std::to_string(k), ref[k], now[k], floors, worst);
+        return;
+    }
+    const bool linear = key == "/results/final_pass/linear_residual";
+    const bool mass = floors.mass_flow && mass_flow_error_key(key);
+    if ((linear || mass) && (ref.is_number() || now.is_number())) {  // both values must be rounding
+        const double bound = linear ? floors.linear : kMassFlowFloor;
+        REQUIRE(ref.is_number());
+        REQUIRE(now.is_number());
+        const double a = ref.get<double>(), b = now.get<double>();
+        std::printf("  rounding floor %s: %.3e = %.2f eps (98b96d9 %.3e), bound %.3e\n", key.c_str(), b, b / kEps, a,
+                    bound);
+        INFO(key << ": " << std::setprecision(17) << b << " (98b96d9 " << a << "), a rounding floor, bound " << bound);
+        CHECK(std::abs(b) <= bound);
+        CHECK(std::abs(a) <= bound);
+        return;
+    }
+    if (ref.is_number_float() && now.is_number_float()) {
+        const double a = ref.get<double>(), b = now.get<double>();
+        const double bound = kRegressionTol * std::max(std::abs(a), leaf_scale(key));
+        INFO(key << ": " << std::setprecision(17) << b << " vs 98b96d9's " << a << ", bound " << bound);
+        CHECK(std::abs(b - a) <= bound);
+        if (std::abs(b - a) / bound > worst.ratio) worst = {std::abs(b - a) / bound, a, b, key};
+        return;
+    }
+    INFO(key);
+    CHECK(now == ref);  // integers, strings, booleans, null, and a changed type
+}
+
+// A report line against 98b96d9's: the text with every number replaced by '#' equal, integers equal, and every
+// printed decimal number within the bound of its JSON leaf plus one unit of the last printed digit of the reference
+// (q = 10^(exponent - decimals): two prints of values that close round at most that far apart).  The leaf's scale
+// is read from the number's unit (the unit after it, or after the last number of a list "a, b m/s", "a / b K"):
+// m/s 250, Pa 1e5, K 300, deg 90, kg/(m s) 20, none 1 (Mach, densities, x/c, errors, eps_K), as leaf_scale.  The
+// rounding floors are checked as their leaves: "||F Psi - Q||_inf" within floors.linear, "max station error" and
+// "blade median error" within kMassFlowFloor for the H-grid family.
+bool same_report_line(const std::string& now, const std::string& ref, const Floors& floors)
+{
+    // numbers: [+-]? (digits [. digits] | . digits) [(e|E) [+-]? digits]  (a scanner: GCC 13's <regex> trips
+    // -Wmaybe-uninitialized at -O1 with the sanitizers); after: the text up to the next number
+    struct Num
+    {
+        std::string s, after;
+    };
+    auto split = [](const std::string& l, std::vector<Num>& nums) {
+        auto digit = [&](std::size_t k) { return k < l.size() && std::isdigit(static_cast<unsigned char>(l[k])) != 0; };
+        std::string text;
+        std::size_t i = 0;
+        while (i < l.size()) {
+            std::size_t k = i;
+            if (l[k] == '+' || l[k] == '-') ++k;
+            const bool starts = digit(k) || (k < l.size() && l[k] == '.' && digit(k + 1));
+            if (!starts) {
+                if (!nums.empty()) nums.back().after += l[i];
+                text += l[i++];
+                continue;
+            }
+            while (digit(k)) ++k;
+            if (k < l.size() && l[k] == '.') {
+                ++k;
+                while (digit(k)) ++k;
+            }
+            if (k < l.size() && (l[k] == 'e' || l[k] == 'E')) {
+                std::size_t e = k + 1;
+                if (e < l.size() && (l[e] == '+' || l[e] == '-')) ++e;
+                if (digit(e)) {
+                    k = e;
+                    while (digit(k)) ++k;
+                }
+            }
+            nums.push_back({l.substr(i, k - i), ""});
+            text += '#';
+            i = k;
+        }
+        return text;
+    };
+    std::vector<Num> a, b;
+    if (split(ref, a) != split(now, b) || a.size() != b.size()) return false;
+    auto unit_scale = [](const std::string& after, bool& found) {
+        std::size_t k = after.find_first_not_of(' ');
+        const std::string u = k == std::string::npos ? "" : after.substr(k);
+        found = true;
+        if (u.rfind("m/s", 0) == 0) return 250.0;
+        if (u.rfind("Pa", 0) == 0) return 1.0e5;
+        if (u.rfind("deg", 0) == 0) return 90.0;
+        if (u.rfind("kg/(m s)", 0) == 0) return 20.0;
+        if (u == "K" || u.rfind("K ", 0) == 0) return 300.0;
+        found = false;
+        return 1.0;
+    };
+    const bool linear_line = ref.find("||F Psi - Q||") != std::string::npos;
+    const bool mass_line = floors.mass_flow && (ref.find("station error") != std::string::npos ||
+                                                ref.find("median error") != std::string::npos);
+    for (std::size_t k = 0; k < a.size(); ++k) {
+        const std::string& s = a[k].s;
+        const std::size_t e = s.find_first_of("eE"), dot = s.find('.');
+        if (e == std::string::npos && dot == std::string::npos) {
+            if (s != b[k].s) return false;  // an integer
+            continue;
+        }
+        const int decimals = dot == std::string::npos ? 0 : static_cast<int>((e == std::string::npos ? s.size() : e) - dot - 1);
+        const int exponent = e == std::string::npos ? 0 : std::stoi(s.substr(e + 1));
+        const double q = std::pow(10.0, exponent - decimals);
+        const double x = std::stod(s), y = std::stod(b[k].s);
+        if (linear_line || mass_line) {  // a rounding floor: its own bound, not 98b96d9's value
+            const double bound = (linear_line ? floors.linear : kMassFlowFloor) + q;
+            if (std::abs(y) > bound || std::abs(x) > bound) return false;
+            continue;
+        }
+        // the unit after this number, or (a list "a, b unit", "a / b unit") after the next numbers
+        bool found = false;
+        double scale = unit_scale(a[k].after, found);
+        for (std::size_t j = k; !found && j + 1 < a.size(); ++j) {
+            const std::string& sep = a[j].after;
+            if (sep.find_first_not_of(" ,/") != std::string::npos) break;  // not a list separator
+            scale = unit_scale(a[j + 1].after, found);
+        }
+        if (std::abs(x - y) > kRegressionTol * std::max(std::abs(x), scale) + q) return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -529,22 +725,54 @@ TEST_CASE("diffusion: the run report and run_summary.json of 98b96d9 are unchang
         std::ifstream old(ref / (std::string("run_summary_") + name + "_98b96d9.txt"));
         REQUIRE(old.good());
         int compared = 0;
+        Deviation worst;
+        Floors floors;  // the system scale S of this family (see kLinearFloorK) and its mass-flow floor
+        floors.linear = kLinearFloorK * kEps * (family == 0 ? 5.8 : 3.0);
+        floors.mass_flow = family == 1;
         for (std::string line; std::getline(old, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const std::size_t eq = line.find('=');
             const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
             INFO(key);
             REQUIRE(now.count(key) == 1);
-            if (key != "/started" && key != "/runtime/logical_cpus_available") CHECK(now[key] == value);
             ++compared;
+            // the build's description (/environment/: compiler, Eigen, OpenMP, PARDISO) is the machine's, not the
+            // run's: the key must be there (above), its value is this build's (checked below), not 98b96d9's
+            if (key == "/started" || key == "/runtime/logical_cpus_available" || key.rfind("/environment/", 0) == 0)
+                continue;
+            compare_leaf(key, nlohmann::json::parse(value), nlohmann::json::parse(now[key]), floors, worst);
         }
         CHECK(compared > 150);
+        std::printf("diffusion regression %s: %d leaves; largest deviation %.3e of its bound (%s: %.17g vs %.17g)\n", name,
+                    compared, worst.ratio, worst.key.c_str(), worst.ref, worst.now);
+        // the build's metadata is written, with this build's values
+        std::ifstream summary(dir / "run_summary.json");
+        const auto env = nlohmann::json::parse(summary).at("environment");
+        CHECK(env.at("eigen").get<std::string>() == std::to_string(EIGEN_WORLD_VERSION) + "." +
+                                                        std::to_string(EIGEN_MAJOR_VERSION) + "." +
+                                                        std::to_string(EIGEN_MINOR_VERSION));
+#ifdef TURBOLENZA_HAVE_OPENMP
+        CHECK(env.at("openmp").get<bool>());
+#else
+        CHECK_FALSE(env.at("openmp").get<bool>());
+#endif
+        CHECK(env.at("pardiso").get<bool>() == pardiso_available());
+        const std::string compiler = env.at("compiler").get<std::string>();
+#if defined(_MSC_VER)
+        CHECK(compiler == "MSVC " + std::to_string(_MSC_VER));
+#elif defined(__clang__)
+        CHECK(compiler == "clang " + std::to_string(__clang_major__) + "." + std::to_string(__clang_minor__));
+#elif defined(__GNUC__)
+        CHECK(compiler == "gcc " + std::to_string(__GNUC__) + "." + std::to_string(__GNUC_MINOR__));
+#endif
         // the new keys
         CHECK(now.count("/results/diffusion_indicators/D_eq") == 1);
         CHECK(now.count("/results/diffusion_indicators/de_haller") == 1);
         CHECK(now.count("/results/diffusion_indicators/diffusion_factor") == 1);
         CHECK(now.count("/results/stagnation_point/signed_arc_c") == 1);
-        // every old report line is still there, in order (the runtime's CPU count excepted)
+        // every old report line is still there, in order (the runtime's CPU count excepted): the same text, the same
+        // integers, every printed decimal number within the bound of its leaf (same_report_line); the values
+        // themselves are gated above
         std::ifstream rep(ref / (std::string("report_") + name + "_98b96d9.txt"));
         std::stringstream buf;
         buf << rep.rdbuf();
@@ -552,9 +780,10 @@ TEST_CASE("diffusion: the run report and run_summary.json of 98b96d9 are unchang
         std::size_t at = 0;
         for (const std::string& l : before) {
             if (l.find("logical CPUs available") != std::string::npos) continue;
-            while (at < after.size() && after[at] != l) ++at;
+            while (at < after.size() && !same_report_line(after[at], l, floors)) ++at;
             INFO(l);
-            REQUIRE(at < after.size());
+            CHECK(at < after.size());
+            if (at >= after.size()) break;
             ++at;
         }
         CHECK(after.size() > before.size());

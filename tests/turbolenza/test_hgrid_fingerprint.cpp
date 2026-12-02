@@ -138,10 +138,10 @@ std::pair<HGridPassage, HGridPassage> touching(int level)
 // splitmix64 (Steele, Lea and Flood 2014): an integer stream, the same on every platform (no std:: distributions)
 std::uint64_t splitmix(std::uint64_t& state)
 {
-    state += 0x9e3779b97f4a7c15ull;
+    state += std::uint64_t{0x9e3779b97f4a7c15};
     std::uint64_t z = state;
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    z = (z ^ (z >> 30)) * std::uint64_t{0xbf58476d1ce4e5b9};
+    z = (z ^ (z >> 27)) * std::uint64_t{0x94d049bb133111eb};
     return z ^ (z >> 31);
 }
 
@@ -150,7 +150,7 @@ double weight(std::uint64_t& state)
 {
     const std::uint64_t z = splitmix(state);
     const double u = static_cast<double>(z >> 11) * 0x1p-53;
-    return ((z >> 10) & 1u ? -1.0 : 1.0) * (0.5 + u);
+    return (((z >> 10) & std::uint64_t{1}) != 0 ? -1.0 : 1.0) * (0.5 + u);
 }
 
 constexpr int kTile = 8;
@@ -166,7 +166,8 @@ struct Projections
 Projections projections(const MeshBlock& B, int level, int rebuilt)
 {
     Projections P;
-    std::uint64_t state = 0x5eed0278247aull + 1000003ull * static_cast<std::uint64_t>(2 * level + rebuilt);
+    const std::uint64_t grid = static_cast<std::uint64_t>(2 * level + rebuilt);
+    std::uint64_t state = std::uint64_t{0x5eed0278247a} + std::uint64_t{1000003} * grid;
     for (int tj = 0; tj < B.nj; tj += kTile)
         for (int ti = 0; ti < B.ni; ti += kTile)
             for (int c = 0; c < 2; ++c)

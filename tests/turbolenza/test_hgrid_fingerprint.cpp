@@ -14,6 +14,8 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <string>
 #include <numbers>
 
 using namespace BladeGen::Turbolenza;
@@ -93,6 +95,19 @@ TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a, bit for bit",
         const HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);
         std::printf("  touching level %d: %d x %d 0x%016llxull rebuilt 0x%016llxull\n", level, p.ni, p.nj,
                     static_cast<unsigned long long>(fingerprint(p)), static_cast<unsigned long long>(fingerprint(q)));
+        {  // CI diagnostics (temporary): the nodes of this platform's grids
+            std::filesystem::create_directories(std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag");
+            for (int k = 0; k < 2; ++k) {
+                const MeshBlock& B = (k == 0 ? p : q).mesh.blocks[0];
+                const std::string path = std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag/hgrid_touching_L" +
+                                         std::to_string(level) + (k == 0 ? "_built.txt" : "_rebuilt.txt");
+                std::FILE* f = std::fopen(path.c_str(), "w");
+                REQUIRE(f);
+                std::fprintf(f, "%d %d\n", B.ni, B.nj);
+                for (std::size_t n = 0; n < B.x.size(); ++n) std::fprintf(f, "%.17g %.17g\n", B.x[n], B.y[n]);
+                std::fclose(f);
+            }
+        }
         const Expected& e = expected[level];
         CHECK(p.ni == e.ni);
         CHECK(p.nj == e.nj);

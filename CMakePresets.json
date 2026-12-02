@@ -27,9 +27,9 @@
     },
     {
       "name": "linux-asan",
-      "displayName": "Linux · Debug + ASan/UBSan",
+      "displayName": "Linux · Debug -O1 + ASan/UBSan (every test)",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLADEGEN_ENABLE_ASAN": "ON", "BLADEGEN_TEST_SPEC": "~[slow]" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_CXX_FLAGS_DEBUG": "-g -O1", "BLADEGEN_ENABLE_ASAN": "ON" }
     },
     {
       "name": "macos-release",

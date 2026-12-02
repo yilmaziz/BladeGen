@@ -6,6 +6,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -354,6 +356,15 @@ TEST_CASE("Dunavant preset: the hard-coded fit agrees with a fresh fit_layer (TE
     fresh.method = Method::Naca65Custom;
     fit_layer(fresh, ev);
     REQUIRE(fresh.fitted_to);
+    {  // CI diagnostics (temporary): every fitted value of this platform's fit
+        std::filesystem::create_directories(std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag");
+        std::FILE* f = std::fopen((std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag/dunavant_fresh.txt").c_str(), "w");
+        REQUIRE(f);
+        std::fprintf(f, "fit_rms=%.17g\n", fresh.fit_rms);
+        for (const auto& info : Profile::param_table())
+            std::fprintf(f, "%s=%.17g\n", info.name.c_str(), Profile::get_param(fresh.custom, info.name));
+        std::fclose(f);
+    }
     CHECK(fresh.fit_rms == Approx(preset.fit_rms).epsilon(1e-5));
     CHECK(fresh.custom.connector == preset.custom.connector);
     CHECK(fresh.custom.ps.mprime_ctrl == preset.custom.ps.mprime_ctrl);

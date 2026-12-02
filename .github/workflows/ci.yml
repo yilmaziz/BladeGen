@@ -15,16 +15,24 @@ jobs:
   linux:
     name: Linux ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
+        # The sanitizer build runs every test, split across four jobs: ctest -I s,,4 runs tests s, s + 4, s + 8, ..
+        # (each test in exactly one shard), two at a time on the runner's four cores.
         include:
           - name: GCC Release (OCCT 7.6, apt) + Python
             preset: linux-release
             python: ON
-          - name: GCC Debug + ASan/UBSan
-            preset: linux-asan
-            python: OFF
+            shard: 1
+            shards: 1
+            jobs: 1
+            timeout: 180
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 1/4), preset: linux-asan, python: OFF, shard: 1, shards: 4, jobs: 2, timeout: 300}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 2/4), preset: linux-asan, python: OFF, shard: 2, shards: 4, jobs: 2, timeout: 300}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 3/4), preset: linux-asan, python: OFF, shard: 3, shards: 4, jobs: 2, timeout: 300}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 4/4), preset: linux-asan, python: OFF, shard: 4, shards: 4, jobs: 2, timeout: 300}
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies (apt)
@@ -48,11 +56,22 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0:alloc_dealloc_mismatch=0
           UBSAN_OPTIONS: print_stacktrace=1
           MPLBACKEND: Agg
-        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure  # the designer renders offscreen
+        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j ${{ matrix.jobs }} -I ${{ matrix.shard }},,${{ matrix.shards }}  # the designer renders offscreen
+      - name: Upload test output (temporary CI diagnostics)
+        if: always() && matrix.preset == 'linux-release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-linux
+          path: |
+            build/${{ matrix.preset }}/test_output/ci_diag/
+            build/${{ matrix.preset }}/test_output/diffusion_regression_*/run_summary.json
+            build/${{ matrix.preset }}/test_output/diffusion_regression_*/report.txt
+          if-no-files-found: warn
 
   windows:
     name: Windows MSVC Release (OCCT 7.9, conda-forge) + Python
     runs-on: windows-2022
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -85,10 +104,21 @@ jobs:
         run: |
           $env:PATH = "$env:MAMBA_ROOT_PREFIX\envs\bladegen\Library\bin;$env:MAMBA_ROOT_PREFIX\envs\bladegen;$env:PATH"
           ctest --test-dir build/windows-msvc-release --output-on-failure
+      - name: Upload test output (temporary CI diagnostics)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-windows
+          path: |
+            build/windows-msvc-release/test_output/ci_diag/
+            build/windows-msvc-release/test_output/diffusion_regression_*/run_summary.json
+            build/windows-msvc-release/test_output/diffusion_regression_*/report.txt
+          if-no-files-found: warn
 
   macos:
     name: macOS AppleClang Release (OCCT 7.9, conda-forge) + Python
     runs-on: macos-latest
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash -el {0}
@@ -110,3 +140,13 @@ jobs:
         env:
           MPLBACKEND: Agg
         run: ctest --test-dir build/macos-release --output-on-failure
+      - name: Upload test output (temporary CI diagnostics)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-macos
+          path: |
+            build/macos-release/test_output/ci_diag/
+            build/macos-release/test_output/diffusion_regression_*/run_summary.json
+            build/macos-release/test_output/diffusion_regression_*/report.txt
+          if-no-files-found: warn

@@ -1,5 +1,70 @@
 # Changelog
 
+## v1.0.6 — CI fixes: zero warnings on every compiler, platform-tolerant regression tests, full sanitizer run
+
+No change in what BladeGen or TURBOlenza compute. v1.0.6 makes the v1.0.5 code build and pass on every CI
+platform (Linux GCC 13, Windows MSVC 19.44, macOS AppleClang, Linux GCC with ASan + UBSan).
+
+### Fixed
+- **Compiler warnings that broke the v1.0.5 CI.**
+  - `src/enigma/math/quadrature.cpp`: an unneeded lambda capture (AppleClang `-Wunused-lambda-capture`).
+  - `tests/enigma/test_curve.cpp`: a constant condition, now `if constexpr` (MSVC C4127).
+  - `tests/design/test_design.cpp`: a shadowed variable (GCC `-Wshadow`).
+  - The two edits to ported ENIGMAgrid files are listed in `src/enigma/PORT.md`.
+- **AppleClang build of `test_run_file`** (libc++ file-clock type that Catch2 cannot print).
+- **GCC 13 `-Wmaybe-uninitialized` in `<regex>`** under `-O1` with ASan: the report-line comparison no longer
+  uses `<regex>`.
+- **`cli_build` / `cli_demo`** are a ctest fixture, so they work when the tests are split across jobs.
+
+### Changed: regression tests that compared bits now compare within derived bounds
+Four tests compared values recorded on one machine bit for bit; they failed on other compilers and libraries
+only through floating-point rounding. Each was checked against CI-side values and reproduced locally by a pure
+floating-point perturbation (one-ulp input changes, an FMA build). Each bound is derived and still fails on a
+real change (mutation tests). Full derivations: `docs/turbolenza/ci_tolerances_v1.0.6.md`.
+- **Dunavant preset fit.** The fit ends on its iteration limit on an ill-conditioned objective (scaled Jacobian
+  condition about 1.4e10), so its parameters cannot be reproduced across platforms, while the fitted profile
+  can. The test now compares the fitted RMS (2e-7 relative, 3.7x over the measured noise) and the profile
+  (5e-6 c), and still checks that the hard-coded preset equals the reference fit to 10 significant digits.
+- **Diffusion run summary (98b96d9).** Physical numbers within 65536 eps times a per-unit scale (8.9x over the
+  largest measured difference). The rounding-floor diagnostics have their own bounds: the linear residual
+  ||F Psi - Q|| <= 16 eps (||F|| ||Psi|| + ||Q||) (7.2x over the largest value measured), the H-grid mass-flow
+  errors <= 128 eps. Integers, strings, booleans and pass counts exactly; report text exactly, each printed
+  number within its own quantity's bound.
+  The `/environment/` block (compiler, Eigen, OpenMP, PARDISO) is still written to every report and is now
+  checked against the running build instead of the recording machine.
+- **Touching H-grid (278247a).** Topology exactly; level 0 node by node within 4096 eps (9.1e-13 chords, 9.5x over
+  the largest measured difference); levels 1-3 by four reproducible weighted projections of every 8x8 tile, each
+  with a derived rounding bound (a single node moving more than about 1e-10 chords is caught); and the exit
+  rebuild must leave the blade columns bit for bit unchanged. The bit hash is still printed, for information.
+- **NACA 65 fingerprints.** Per-section bounds, about 10x the largest measured difference (AppleClang contracts
+  multiply-adds to FMA on arm64): coordinate sums 5e-12 to 1e-10, curvature sums 1e-10 (1e-8 for Kovach 0.8 / 0.08).
+
+### CI
+- The sanitizer job (GCC, `-fsanitize=address,undefined`) now builds at `-O1` and runs in 4 parallel shards
+  with `ctest -j2`; every test runs in exactly one shard, and the tests previously excluded as slow now run
+  too (456 tests under the sanitizers). `designer_self_test` has a 900 s limit in this job only.
+- Every job has a `timeout-minutes` limit: 120 min for the sanitizer shards, 100 min for the release jobs (about
+  2x the longest measured).
+- The probes that measured these numbers are in `docs/turbolenza/ci_probes/` (option `BLADEGEN_BUILD_CI_PROBES`,
+  off by default).
+
+### Known limitations
+- The bounds rest on the five platforms measured; other compilers or CPUs are covered only by their margins.
+  The Dunavant fit's margin is the smallest (3.7x).
+- The Dunavant preset fit is iteration-limited and not stationary: three thickness-law directions are not
+  identifiable. The shipped preset is hard-coded, so it is the same everywhere; a fresh fit's parameters are not.
+- `git bisect`: the branch commits 488921e, 3362fef and 07ab228 miss an H-grid reference file; skip them (or use
+  `--first-parent`).
+- BladeGen's own sources still allow FMA contraction (the ENIGMAgrid port uses `-ffp-contract=off`), so
+  results on arm64 Macs differ from x86-64 in the last digits.
+- `designer_turbolenza_self_test` has a timing-dependent live-preview check (250 ms debounce). It failed once on
+  macOS CI and once in a loaded local run, and passed on rerun.
+- Aungier (2003) Ch. 6, 7 and 8 (in v1.0.5 and here) are internal library code with tests. The Designer does
+  not use them yet, and they are still under review. Their later fixes and the Ch. 12 quasi-3D analysis are
+  not part of this release.
+- All v1.0.5 known issues still apply.
+
+
 ## v1.0.5 — TURBOlenza: the blade-to-blade solver window; profile and NACA 65 additions
 
 ### New: TURBOlenza (menu *TURBOlenza → TURBOlenza...*)

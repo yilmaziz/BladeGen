@@ -57,32 +57,6 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           MPLBACKEND: Agg
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j ${{ matrix.jobs }} -I ${{ matrix.shard }},,${{ matrix.shards }}  # the designer renders offscreen
-      - name: designer_self_test alone under the sanitizers, timed (temporary CI diagnostics)
-        if: always() && matrix.preset == 'linux-asan' && matrix.shard == 3
-        env:
-          QT_QPA_PLATFORM: offscreen
-          ASAN_OPTIONS: detect_leaks=0:alloc_dealloc_mismatch=0
-          UBSAN_OPTIONS: print_stacktrace=1
-        run: |
-          mkdir -p build/linux-asan/test_output/designer_timed
-          start=$(date +%s)
-          timeout 3000 build/linux-asan/bin/bladegen_designer --self-test build/linux-asan/test_output/designer_timed > designer_timed.log 2>&1 || echo "exit $?"
-          echo "designer_self_test alone: $(( $(date +%s) - start )) s"
-          grep -v "does not support" designer_timed.log | tail -40
-      - name: Tolerance tests, verbose (temporary CI diagnostics)
-        if: always() && matrix.preset == 'linux-release'
-        run: |
-          ctest --test-dir build/${{ matrix.preset }} -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
-      - name: Upload test output (temporary CI diagnostics)
-        if: always() && matrix.preset == 'linux-release'
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-linux
-          path: |
-            build/${{ matrix.preset }}/test_output/ci_diag/
-            build/${{ matrix.preset }}/test_output/diffusion_regression_*/run_summary.json
-            build/${{ matrix.preset }}/test_output/diffusion_regression_*/report.txt
-          if-no-files-found: warn
 
   windows:
     name: Windows MSVC Release (OCCT 7.9, conda-forge) + Python
@@ -120,21 +94,6 @@ jobs:
         run: |
           $env:PATH = "$env:MAMBA_ROOT_PREFIX\envs\bladegen\Library\bin;$env:MAMBA_ROOT_PREFIX\envs\bladegen;$env:PATH"
           ctest --test-dir build/windows-msvc-release --output-on-failure
-      - name: Tolerance tests, verbose (temporary CI diagnostics)
-        if: always()
-        run: |
-          $env:PATH = "$env:MAMBA_ROOT_PREFIX\envs\bladegen\Library\bin;$env:MAMBA_ROOT_PREFIX\envs\bladegen;$env:PATH"
-          ctest --test-dir build/windows-msvc-release -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
-      - name: Upload test output (temporary CI diagnostics)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-windows
-          path: |
-            build/windows-msvc-release/test_output/ci_diag/
-            build/windows-msvc-release/test_output/diffusion_regression_*/run_summary.json
-            build/windows-msvc-release/test_output/diffusion_regression_*/report.txt
-          if-no-files-found: warn
 
   macos:
     name: macOS AppleClang Release (OCCT 7.9, conda-forge) + Python
@@ -161,17 +120,3 @@ jobs:
         env:
           MPLBACKEND: Agg
         run: ctest --test-dir build/macos-release --output-on-failure
-      - name: Tolerance tests, verbose (temporary CI diagnostics)
-        if: always()
-        run: |
-          ctest --test-dir build/macos-release -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
-      - name: Upload test output (temporary CI diagnostics)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-macos
-          path: |
-            build/macos-release/test_output/ci_diag/
-            build/macos-release/test_output/diffusion_regression_*/run_summary.json
-            build/macos-release/test_output/diffusion_regression_*/report.txt
-          if-no-files-found: warn

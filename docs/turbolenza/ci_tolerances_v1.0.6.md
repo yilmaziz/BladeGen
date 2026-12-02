@@ -248,13 +248,31 @@ The slowest single tests: `run file: an ENIGMAgrid H-grid run saved, loaded, and
 `general solver: exit_mesh, on_pass and cancel` 759 s, `inverse fit of the published NACA 65-(12)10
 coordinates` 569 s.
 
-`designer_self_test` still exceeds its 300 s `TIMEOUT` under the sanitizers (it took 110 s at -O0 on
-2026-11-25, 6ebaa94; 12 s in Release now). Its limit is a test bound and is not changed here; see the
-report's open questions.
+Run 46829305990 (the same layout, every test, the slow fits included): Test step per shard 12.1 min (shard 1),
+20.7 min (2), 29.5 min (3), 28.4 min (4), build 11 to 18 min; 455 of the 456 tests pass, no sanitizer report.
+
+**`designer_self_test`** exceeds its 300 s `TIMEOUT` under the sanitizers: 300.1 s in shard 3 (two tests at a
+time); run alone in the same job (a temporary timed step, `timeout 3000`), it completes correctly ("113 view
+renders OK") in **300 s**. It took 110 s at -O0 on 2026-11-25 (6ebaa94, before the PS & Thickness tab's
+physical edits joined the self-test) and 12 s in Release now. Its limit is a test bound and is not changed
+here. Proposed, not applied (the brief's rule for a single test that alone exceeds the limit): a reduced
+variant for the sanitizer job only (for example `--self-test` with fewer of the 113 view renders, or without the
+PS & Thickness physical edits, which have their own Catch2 tests under the sanitizers), the full self-test
+still in the three Release jobs. The alternative, a sanitizer-only `TIMEOUT` (such as the 900 s that
+`designer_turbolenza_self_test` has), changes a bound and needs a decision.
 
 ## 6. Not verified
 
-* WSL could not start (the ext4.vhdx was locked by another process), so GCC 13 was run only on CI; the local
-  GCC checks used msys2 GCC 16.
-* AppleClang deviations: see the CI run in the branch's report (macOS had not run the tests before).
-* The FMA build and the probes are local experiments; their sources are not committed.
+* WSL could not start (the ext4.vhdx was locked by another process), so GCC 13 ran only on CI; the local GCC
+  checks used msys2 GCC 16 (compile only, the CI flags).
+* The bounds rest on the platforms measured (local MSVC, MSVC CI, GCC CI, AppleClang CI, the FMA build). Another
+  compiler or math library may round more differently; the margins (8.9 to 9.6 x, 18 and 9.6 x for the fit) are
+  the only allowance for that.
+* AppleClang's per-sample deviations of the NACA sections were not dumped; the FMA build stands in for them
+  (the same A and K deviations).
+* The FMA build and the probes (`probe_fit`, `probe_hgrid`, `probe_diff`, `probe_naca`) are local experiments;
+  their sources are not committed.
+* `designer_turbolenza_self_test` failed once on macOS (run 46829305990, attempt 1: "the H-grid live preview did
+  not build exactly once", 3 changes -> 1 build but the mesh not current) and passed in run 46822778429 on the
+  same designer code, and again on the rerun of the job (attempt 2, all 458 tests): a timing-dependent check of
+  the 250 ms debounce, not touched here.

@@ -26,7 +26,10 @@ if(BLADEGEN_BUILD_TESTS)
     set_tests_properties(cli_profile PROPERTIES WILL_FAIL FALSE PASS_REGULAR_EXPRESSION "S-shaped")
     add_test(NAME cli_demo COMMAND bladegen_cli demo ${_out})
     add_test(NAME cli_build COMMAND bladegen_cli build ${_out}/demo_rotor.json ${_out}/rebuilt.stp --unit m)
-    set_tests_properties(cli_build PROPERTIES DEPENDS cli_demo)
+    # cli_build reads cli_demo's output: a fixture, so that a test selection holding cli_build (a CI shard,
+    # ctest -I / -R) runs cli_demo before it, not only an order between the two when both are selected
+    set_tests_properties(cli_demo PROPERTIES FIXTURES_SETUP cli_demo_rotor)
+    set_tests_properties(cli_build PROPERTIES FIXTURES_REQUIRED cli_demo_rotor)
     add_test(NAME cli_naca65 COMMAND bladegen_cli naca65 1.2 0.10 --variant emery_base --csv ${_out}_naca65.csv)
     set_tests_properties(cli_naca65 PROPERTIES PASS_REGULAR_EXPRESSION "NACA 65-.12A10.10 .emery_base.*[^1-9]0 errors")
     add_test(NAME cli_naca65_bad COMMAND bladegen_cli naca65 1.2 0.10 --variant dca)

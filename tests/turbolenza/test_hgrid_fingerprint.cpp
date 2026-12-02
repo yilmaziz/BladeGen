@@ -1,9 +1,18 @@
-// The touching layout (HGridLayout::Touching) is the grid of 278247a, bit for bit: FNV-1a fingerprints of the node
-// coordinates (their bits), the counts, the segments and the tags of the emery cascade's H-grid at L0 .. L3 and of
-// its exit rebuild at 8 deg.  The constants were printed by this test's printer built at 278247a (HGridSettings{} was
-// the touching layout there), before any change of this branch's round, MSVC release build of 2026-12-01.
+// The touching layout (HGridLayout::Touching) is the grid of 278247a: the emery cascade's H-grid at L0 .. L3 and its
+// exit rebuild at 8 deg.  278247a's FNV-1a fingerprints of the node bits (printed by this test's printer built at
+// 278247a, MSVC release, 2026-12-01) are kept as an informational check: they hold on the platform that recorded
+// them and on no other (a 1-ulp change of an input moves the nodes by ~4 eps; docs/turbolenza/ci_tolerances_v1.0.6.md,
+// section 3).  The gates, valid on every platform:
+//   * counts, segments and tags (integers) exactly: a topology fingerprint recorded with the nodes below;
+//   * L0 (built and rebuilt) node by node against the recorded coordinates (tests/turbolenza/regression/
+//     hgrid_touching_278247a/, written by the hidden test "[.generate]" below on the recording platform, whose node
+//     bits are 278247a's), within kNodeTol;
+//   * L0 .. L3, every column and every row: the sums of x and y against the recorded sums, within
+//     n kNodeTol + 2 (n - 1) u sum|.| (the nodes' bound plus the rounding of both summations, u = eps / 2): any
+//     node moved by more than that changes its column's and its row's sum.
 // Rejected wrong implementations: any change of a touching-layout node, count, segment or tag (e.g. the Inside
-// rounding of the level counts applied to it: L3 would change), checked in docs/turbolenza/hgrid_inside_mutations.log.
+// rounding of the level counts applied to it: L3 would change), checked in docs/turbolenza/hgrid_inside_mutations.log;
+// a 1e-6 c move of one node (docs/turbolenza/ci_tolerances_v1.0.6.md, section 3).
 #include "CascadeFixture.hpp"
 
 #include "turbolenza/BladeGenSource.hpp"
@@ -11,17 +20,32 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <string>
+#include <fstream>
+#include <limits>
 #include <numbers>
+#include <string>
+#include <vector>
 
 using namespace BladeGen::Turbolenza;
 namespace D = BladeGen::Design;
 
 namespace {
+
+constexpr double kEps = std::numeric_limits<double>::epsilon();
+// The node bound [chords]: 4096 eps = 9.1e-13 c.  The grid is explicit construction (the section's C2 curves, the
+// Vinokur laws' sinh(delta)/delta = B roots, the TFI fill), each node a well-conditioned function of its inputs:
+// 1- and 4-ulp changes of the stagger or the inlet angle move the nodes by at most 4.8 eps per ulp; rounding every
+// a * b + c once instead of twice (an MSVC /arch:AVX2 /fp:contract build) by 169 eps; the CI platforms, whose math
+// libraries round the section's transcendental functions differently, by 25 eps (GCC 13, glibc) and 433 eps
+// (MSVC 19.44, Windows Server 2022 UCRT).  4096 eps: the power of two at least 8 x the largest (9.5 x 433 eps);
+// docs/turbolenza/ci_tolerances_v1.0.6.md, section 3.
+constexpr double kNodeTol = 4096.0 * kEps;
 
 std::uint64_t fnv(std::uint64_t h, std::uint64_t v)
 {
@@ -32,6 +56,7 @@ std::uint64_t fnv(std::uint64_t h, std::uint64_t v)
     return h;
 }
 
+// 278247a's fingerprint: counts, node bits, segments, tags
 std::uint64_t fingerprint(const HGridPassage& p)
 {
     std::uint64_t h = 1469598103934665603ull;
@@ -52,9 +77,27 @@ std::uint64_t fingerprint(const HGridPassage& p)
     return h;
 }
 
-}  // namespace
+// the same without the node bits: integers only, the same on every platform
+std::uint64_t topology(const HGridPassage& p)
+{
+    std::uint64_t h = 1469598103934665603ull;
+    const MeshBlock& B = p.mesh.blocks[0];
+    h = fnv(h, static_cast<std::uint64_t>(B.ni));
+    h = fnv(h, static_cast<std::uint64_t>(B.nj));
+    for (const auto& s : p.mesh.segments) {
+        h = fnv(h, static_cast<std::uint64_t>(s.begin));
+        h = fnv(h, static_cast<std::uint64_t>(s.end));
+        h = fnv(h, static_cast<std::uint64_t>(s.kind));
+    }
+    for (const auto& t : p.mesh.tags) {
+        h = fnv(h, static_cast<std::uint64_t>(t.i));
+        h = fnv(h, static_cast<std::uint64_t>(t.j));
+    }
+    return h;
+}
 
-TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a, bit for bit", "[turbolenza][hgrid]")
+// the emery cascade's touching H-grid at a level, as built and after the exit rebuild at 8 deg
+std::pair<HGridPassage, HGridPassage> touching(int level)
 {
     D::Layer l;
     l.method = D::Method::Naca65;
@@ -65,53 +108,178 @@ TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a, bit for bit",
     const BladeSection sec = section_from_layer(l, ev);
     const Cascade c = make_cascade(sec, 1.0, 33.0);
     const double kDeg = std::numbers::pi / 180.0;
+    HGridSettings s;  // 278247a's defaults, every knob the touching layout reads, set explicitly
+    s.layout = HGridLayout::Touching;
+    s.upstream_nodes = 25;
+    s.blade_nodes = 81;
+    s.downstream_nodes = 25;  // 22 since 2026-12-01
+    s.across_nodes = 25;
+    s.aft_nodes = 5;
+    s.le_cell = 0.004;
+    s.te_cell = 0.002;
+    s.wall_cell = 0.01;       // 0.047 since 2026-12-01
+    s.kutta_x = 0.99;
+    s.kutta_cell = 0.002;     // 0.007501 since 2026-12-01
+    s.refinement_ratio = std::numbers::sqrt2;
+    s.samples = 801;
+    s.level = level;
+    HGridPassage p = build_hgrid_passage(c, s, 45.0 * kDeg, c.kappa_te, 0.127, 1.0, 1.0);
+    HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);
+    return {std::move(p), std::move(q)};
+}
+
+// x and y summed over every column (i fixed, j = 0 .. nj-1) and every row (j fixed, i = 0 .. ni-1), in that order
+struct LineSums
+{
+    std::vector<double> sum, abs;  ///< column x, column y (2 ni), then row x, row y (2 nj); abs: the sums of |.|
+    std::vector<int> n;            ///< the number of nodes of each sum
+};
+
+LineSums line_sums(const MeshBlock& B)
+{
+    LineSums L;
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < B.ni; ++i) {
+            double s = 0.0, a = 0.0;
+            for (int j = 0; j < B.nj; ++j) {
+                const double v = (c == 0 ? B.x : B.y)[B.at(i, j)];
+                s += v;
+                a += std::abs(v);
+            }
+            L.sum.push_back(s);
+            L.abs.push_back(a);
+            L.n.push_back(B.nj);
+        }
+    for (int c = 0; c < 2; ++c)
+        for (int j = 0; j < B.nj; ++j) {
+            double s = 0.0, a = 0.0;
+            for (int i = 0; i < B.ni; ++i) {
+                const double v = (c == 0 ? B.x : B.y)[B.at(i, j)];
+                s += v;
+                a += std::abs(v);
+            }
+            L.sum.push_back(s);
+            L.abs.push_back(a);
+            L.n.push_back(B.ni);
+        }
+    return L;
+}
+
+const std::filesystem::path kRefDir =
+    std::filesystem::path(BLADEGEN_SOURCE_DIR) / "tests" / "turbolenza" / "regression" / "hgrid_touching_278247a";
+
+std::string kind_of(int rebuilt) { return rebuilt ? "rebuilt" : "built"; }
+
+}  // namespace
+
+TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a", "[turbolenza][hgrid]")
+{
     struct Expected
     {
         int ni, nj;
-        std::uint64_t built, rebuilt;
+        std::uint64_t built, rebuilt;        // 278247a's fingerprints (node bits): informational
+        std::uint64_t topo_built, topo_rebuilt;
     };
-    // printed at 278247a
-    const Expected expected[4] = {{129, 25, 0xce9a16d252e852d5ull, 0x1e071fa3851b4306ull},
-                                  {182, 35, 0xfe92bad244c37441ull, 0xf5a05dbe942287feull},
-                                  {257, 49, 0xcfcca1c65b302d72ull, 0x47415337050e4421ull},
-                                  {363, 69, 0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull}};
+    // fingerprints printed at 278247a; topology fingerprints recorded with the reference nodes
+    const Expected expected[4] = {
+        {129, 25, 0xce9a16d252e852d5ull, 0x1e071fa3851b4306ull, 0x26f42849155ff778ull, 0x26f42849155ff778ull},
+        {182, 35, 0xfe92bad244c37441ull, 0xf5a05dbe942287feull, 0xf262cb944b4161d5ull, 0xf262cb944b4161d5ull},
+        {257, 49, 0xcfcca1c65b302d72ull, 0x47415337050e4421ull, 0xad81a52720bac74full, 0xad81a52720bac74full},
+        {363, 69, 0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull, 0xc94c6145dfffa671ull, 0xc94c6145dfffa671ull}};
+    std::ifstream sums_in(kRefDir / "line_sums.txt");
+    REQUIRE(sums_in.good());
+    double worst_node = 0.0, worst_sum = 0.0;  // the largest deviation over its bound
     for (int level = 0; level < 4; ++level) {
-        HGridSettings s;  // 278247a's defaults, every knob the touching layout reads, set explicitly
-        s.layout = HGridLayout::Touching;
-        s.upstream_nodes = 25;
-        s.blade_nodes = 81;
-        s.downstream_nodes = 25;  // 22 since 2026-12-01
-        s.across_nodes = 25;
-        s.aft_nodes = 5;
-        s.le_cell = 0.004;
-        s.te_cell = 0.002;
-        s.wall_cell = 0.01;       // 0.047 since 2026-12-01
-        s.kutta_x = 0.99;
-        s.kutta_cell = 0.002;     // 0.007501 since 2026-12-01
-        s.refinement_ratio = std::numbers::sqrt2;
-        s.samples = 801;
-        s.level = level;
-        const HGridPassage p = build_hgrid_passage(c, s, 45.0 * kDeg, c.kappa_te, 0.127, 1.0, 1.0);
-        const HGridPassage q = rebuild_hgrid_exit(p, 8.0 * kDeg);
-        std::printf("  touching level %d: %d x %d 0x%016llxull rebuilt 0x%016llxull\n", level, p.ni, p.nj,
-                    static_cast<unsigned long long>(fingerprint(p)), static_cast<unsigned long long>(fingerprint(q)));
-        {  // CI diagnostics (temporary): the nodes of this platform's grids
-            std::filesystem::create_directories(std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag");
-            for (int k = 0; k < 2; ++k) {
-                const MeshBlock& B = (k == 0 ? p : q).mesh.blocks[0];
-                const std::string path = std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag/hgrid_touching_L" +
-                                         std::to_string(level) + (k == 0 ? "_built.txt" : "_rebuilt.txt");
-                std::FILE* f = std::fopen(path.c_str(), "w");
+        const auto [p, q] = touching(level);
+        const Expected& e = expected[level];
+        CHECK(p.ni == e.ni);
+        CHECK(p.nj == e.nj);
+        CHECK(topology(p) == e.topo_built);
+        CHECK(topology(q) == e.topo_rebuilt);
+        std::printf("  touching level %d: %d x %d 0x%016llxull rebuilt 0x%016llxull (278247a's bits: %s)\n", level, p.ni,
+                    p.nj, static_cast<unsigned long long>(fingerprint(p)), static_cast<unsigned long long>(fingerprint(q)),
+                    fingerprint(p) == e.built && fingerprint(q) == e.rebuilt ? "yes" : "no, another platform");
+        for (int rb = 0; rb < 2; ++rb) {
+            const MeshBlock& B = (rb ? q : p).mesh.blocks[0];
+            if (level == 0) {  // node by node
+                std::ifstream in(kRefDir / ("L0_" + kind_of(rb) + ".txt"));
+                REQUIRE(in.good());
+                int ni = 0, nj = 0;
+                in >> ni >> nj;
+                REQUIRE(ni == B.ni);
+                REQUIRE(nj == B.nj);
+                double dmax = 0.0;
+                int at = -1;
+                for (std::size_t n = 0; n < B.x.size(); ++n) {
+                    double x = 0.0, y = 0.0;
+                    REQUIRE(static_cast<bool>(in >> x >> y));
+                    const double d = std::max(std::abs(B.x[n] - x), std::abs(B.y[n] - y));
+                    if (d > dmax) { dmax = d; at = static_cast<int>(n); }
+                }
+                std::printf("    L0 %s: max |node - recorded| %.3e c = %.1f eps (bound %.1f eps) at i %d, j %d\n",
+                            kind_of(rb).c_str(), dmax, dmax / kEps, kNodeTol / kEps, at < 0 ? -1 : at % B.ni,
+                            at < 0 ? -1 : at / B.ni);
+                worst_node = std::max(worst_node, dmax / kNodeTol);
+                CHECK(dmax <= kNodeTol);
+            }
+            // every column and row sum
+            std::string tag;
+            int lv = -1, count = 0;
+            sums_in >> tag >> lv >> count;
+            REQUIRE(tag == kind_of(rb));
+            REQUIRE(lv == level);
+            const LineSums L = line_sums(B);
+            REQUIRE(count == static_cast<int>(L.sum.size()));
+            double rmax = 0.0;
+            int at = -1;
+            for (std::size_t k = 0; k < L.sum.size(); ++k) {
+                double recorded = 0.0;
+                REQUIRE(static_cast<bool>(sums_in >> recorded));
+                const double bound = L.n[k] * kNodeTol + 2.0 * (L.n[k] - 1) * (kEps / 2) * L.abs[k];
+                const double r = std::abs(L.sum[k] - recorded) / bound;
+                if (r > rmax) { rmax = r; at = static_cast<int>(k); }
+            }
+            std::printf("    L%d %s: largest line-sum deviation %.3e of its bound (sum %d)\n", level, kind_of(rb).c_str(),
+                        rmax, at);
+            worst_sum = std::max(worst_sum, rmax);
+            CHECK(rmax <= 1.0);
+        }
+    }
+    std::printf("  touching: largest node deviation %.3e, largest line-sum deviation %.3e of the bounds\n", worst_node,
+                worst_sum);
+}
+
+// Writes the reference (tests/turbolenza/regression/hgrid_touching_278247a/) into test_output, on the platform
+// whose node bits are 278247a's (it refuses another).
+TEST_CASE("hgrid mesh: write the touching layout's reference", "[.generate]")
+{
+    const std::filesystem::path out = std::filesystem::path(BLADEGEN_TEST_OUTPUT) / "hgrid_touching_278247a";
+    std::filesystem::create_directories(out);
+    const std::uint64_t bits[4][2] = {{0xce9a16d252e852d5ull, 0x1e071fa3851b4306ull},
+                                      {0xfe92bad244c37441ull, 0xf5a05dbe942287feull},
+                                      {0xcfcca1c65b302d72ull, 0x47415337050e4421ull},
+                                      {0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull}};
+    std::FILE* sums = std::fopen((out / "line_sums.txt").string().c_str(), "w");
+    REQUIRE(sums);
+    for (int level = 0; level < 4; ++level) {
+        const auto [p, q] = touching(level);
+        REQUIRE(fingerprint(p) == bits[level][0]);
+        REQUIRE(fingerprint(q) == bits[level][1]);
+        std::printf("level %d topology 0x%016llxull 0x%016llxull\n", level, static_cast<unsigned long long>(topology(p)),
+                    static_cast<unsigned long long>(topology(q)));
+        for (int rb = 0; rb < 2; ++rb) {
+            const MeshBlock& B = (rb ? q : p).mesh.blocks[0];
+            if (level == 0) {
+                std::FILE* f = std::fopen((out / ("L0_" + kind_of(rb) + ".txt")).string().c_str(), "w");
                 REQUIRE(f);
                 std::fprintf(f, "%d %d\n", B.ni, B.nj);
                 for (std::size_t n = 0; n < B.x.size(); ++n) std::fprintf(f, "%.17g %.17g\n", B.x[n], B.y[n]);
                 std::fclose(f);
             }
+            const LineSums L = line_sums(B);
+            std::fprintf(sums, "%s %d %zu\n", kind_of(rb).c_str(), level, L.sum.size());
+            for (double v : L.sum) std::fprintf(sums, "%.17g\n", v);
         }
-        const Expected& e = expected[level];
-        CHECK(p.ni == e.ni);
-        CHECK(p.nj == e.nj);
-        CHECK(fingerprint(p) == e.built);
-        CHECK(fingerprint(q) == e.rebuilt);
     }
+    std::fclose(sums);
 }

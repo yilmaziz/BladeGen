@@ -57,6 +57,18 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           MPLBACKEND: Agg
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j ${{ matrix.jobs }} -I ${{ matrix.shard }},,${{ matrix.shards }}  # the designer renders offscreen
+      - name: designer_self_test alone under the sanitizers, timed (temporary CI diagnostics)
+        if: always() && matrix.preset == 'linux-asan' && matrix.shard == 3
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:alloc_dealloc_mismatch=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          mkdir -p build/linux-asan/test_output/designer_timed
+          start=$(date +%s)
+          timeout 3000 build/linux-asan/bin/bladegen_designer --self-test build/linux-asan/test_output/designer_timed > designer_timed.log 2>&1 || echo "exit $?"
+          echo "designer_self_test alone: $(( $(date +%s) - start )) s"
+          grep -v "does not support" designer_timed.log | tail -40
       - name: Tolerance tests, verbose (temporary CI diagnostics)
         if: always() && matrix.preset == 'linux-release'
         run: |

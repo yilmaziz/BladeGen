@@ -57,6 +57,10 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           MPLBACKEND: Agg
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j ${{ matrix.jobs }} -I ${{ matrix.shard }},,${{ matrix.shards }}  # the designer renders offscreen
+      - name: Tolerance tests, verbose (temporary CI diagnostics)
+        if: always() && matrix.preset == 'linux-release'
+        run: |
+          ctest --test-dir build/${{ matrix.preset }} -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
       - name: Upload test output (temporary CI diagnostics)
         if: always() && matrix.preset == 'linux-release'
         uses: actions/upload-artifact@v4
@@ -104,6 +108,11 @@ jobs:
         run: |
           $env:PATH = "$env:MAMBA_ROOT_PREFIX\envs\bladegen\Library\bin;$env:MAMBA_ROOT_PREFIX\envs\bladegen;$env:PATH"
           ctest --test-dir build/windows-msvc-release --output-on-failure
+      - name: Tolerance tests, verbose (temporary CI diagnostics)
+        if: always()
+        run: |
+          $env:PATH = "$env:MAMBA_ROOT_PREFIX\envs\bladegen\Library\bin;$env:MAMBA_ROOT_PREFIX\envs\bladegen;$env:PATH"
+          ctest --test-dir build/windows-msvc-release -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
       - name: Upload test output (temporary CI diagnostics)
         if: always()
         uses: actions/upload-artifact@v4
@@ -140,6 +149,10 @@ jobs:
         env:
           MPLBACKEND: Agg
         run: ctest --test-dir build/macos-release --output-on-failure
+      - name: Tolerance tests, verbose (temporary CI diagnostics)
+        if: always()
+        run: |
+          ctest --test-dir build/macos-release -V -R "Dunavant preset: a fresh fit_layer|98b96d9 are unchanged|touching layout is the grid of 278247a"
       - name: Upload test output (temporary CI diagnostics)
         if: always()
         uses: actions/upload-artifact@v4

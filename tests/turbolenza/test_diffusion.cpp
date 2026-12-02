@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -30,7 +31,6 @@
 #include <limits>
 #include <map>
 #include <numbers>
-#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -173,16 +173,38 @@ void compare_leaf(const std::string& key, const nlohmann::json& ref, const nlohm
 // printed digit of the reference (q = 10^(exponent - decimals)).
 bool same_report_line(const std::string& now, const std::string& ref)
 {
-    static const std::regex number(R"([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?)");
+    // numbers: [+-]? (digits [. digits] | . digits) [(e|E) [+-]? digits]  (a scanner: GCC 13's <regex> trips
+    // -Wmaybe-uninitialized at -O1 with the sanitizers)
     auto split = [](const std::string& l, std::vector<std::string>& nums) {
+        auto digit = [&](std::size_t k) { return k < l.size() && std::isdigit(static_cast<unsigned char>(l[k])) != 0; };
         std::string text;
-        std::size_t last = 0;
-        for (auto it = std::sregex_iterator(l.begin(), l.end(), number); it != std::sregex_iterator(); ++it) {
-            text += l.substr(last, static_cast<std::size_t>(it->position()) - last) + "#";
-            nums.push_back(it->str());
-            last = static_cast<std::size_t>(it->position() + it->length());
+        std::size_t i = 0;
+        while (i < l.size()) {
+            std::size_t k = i;
+            if (l[k] == '+' || l[k] == '-') ++k;
+            const bool starts = digit(k) || (k < l.size() && l[k] == '.' && digit(k + 1));
+            if (!starts) {
+                text += l[i++];
+                continue;
+            }
+            while (digit(k)) ++k;
+            if (k < l.size() && l[k] == '.') {
+                ++k;
+                while (digit(k)) ++k;
+            }
+            if (k < l.size() && (l[k] == 'e' || l[k] == 'E')) {
+                std::size_t e = k + 1;
+                if (e < l.size() && (l[e] == '+' || l[e] == '-')) ++e;
+                if (digit(e)) {
+                    k = e;
+                    while (digit(k)) ++k;
+                }
+            }
+            nums.push_back(l.substr(i, k - i));
+            text += '#';
+            i = k;
         }
-        return text + l.substr(last);
+        return text;
     };
     std::vector<std::string> a, b;
     if (split(ref, a) != split(now, b) || a.size() != b.size()) return false;

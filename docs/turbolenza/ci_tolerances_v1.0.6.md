@@ -20,8 +20,9 @@ glibc, Ubuntu 24.04; **MSVC CI** = MSVC 19.44, Windows Server 2022 (other UCRT m
 **FMA build** = the local MSVC 19.44 compiler with `/arch:AVX2 /fp:contract` (every `a * b + c` rounded once
 instead of twice), a pure floating-point perturbation of every operation, built and run locally.
 
-Every measurement below was made with the probes `probe_fit`, `probe_hgrid` and `probe_diff` (local, not
-committed: they call the library functions the tests call) and with the temporary CI dumps of run
+Every measurement below was made with the probes `probe_fit`, `probe_hgrid`, `probe_diff` and `probe_naca`
+(`docs/turbolenza/ci_probes/`, built with `-DBLADEGEN_BUILD_CI_PROBES=ON`: they call the library functions
+the tests call) and with the temporary CI dumps of run
 46815694690 (artifacts `diag-linux`, `diag-windows`: the Dunavant fit's parameters at 17 digits, every node of
 the touching grids, the two run_summary.json files).
 
@@ -64,8 +65,15 @@ iterations ... more iterations do not improve it"). Continuing it does not make 
 reproducible: 6 more stages of 400 iterations from the production result still end on "max iterations",
 lower the cost by only 1.1e-6 relative, and move the parameters by up to dz = 1.5e-3 and the profile by
 1.7e-5 c. Tightening the convergence would therefore not give reproducible parameters at a usable cost, and
-it would change the production fit. **This is reported as a finding (the parameters of an iteration-limited
-fit on an ill-conditioned objective are not reproducible across platforms), not changed.**
+it would change the production fit.
+
+**Finding (no code change).** The Dunavant fit is iteration-limited and **not stationary**: at its result
+|J^T r| = 5.0e-5 (scaled variables), and three directions of the thickness law (t_max, mprime_max, t_le, t_te,
+shape_le; singular values 2.6e-9, 1.2e-9, 1.0e-10) are not identifiable from the target points. Its parameters
+are therefore not reproducible across platforms; its profile and RMS are. Follow-up options, for a decision:
+a regularisation of the weak directions (a small penalty toward the start values), a re-parameterisation of the
+thickness law that removes them, or a convergence test on the scaled projected gradient instead of the
+iteration count.
 
 ### What the test now compares, and the bounds
 
@@ -133,12 +141,46 @@ report line `‖F Psi − Q‖_inf : 5.551e-16` is a pure rounding value (2.5 ep
 ### Bound
 
 `|now - ref| <= 65536 eps · max(|ref|, scale)` = 1.46e-11 · max(|ref|, scale). 65536 eps is the power of two
-at least 8 x the largest measured deviation (7363): margin 8.9. Arrays are compared element by element;
-integers, strings, booleans and null exactly (a platform that needed another pass would differ by the last
-pass's change, ~1e-7, and is reported). Report lines: the text with every number replaced by `#` equal,
-integers equal, each printed decimal number within the same bound with scale 250 (the largest leaf scale)
-plus one unit of its last printed digit (two prints of values within the bound round at most that far
-apart). `/started` and `/runtime/logical_cpus_available` are skipped as before.
+at least 8 x the largest measured deviation (7363): margin 8.9. The scales: m/s 250, Pa 1e5, K 300, deg 90,
+kg/(m s) 20, Reynolds 1e6, otherwise 1 (Mach numbers, densities, chords, rad, relative changes and errors,
+and the normalised residuals: `normalized_kutta_residual`, `/kutta_te/normalized_residual` are
+dimensionless, scale 1). Arrays are compared element by element; integers, strings, booleans and null exactly
+(a platform that needed another pass would differ by the last pass's change, ~1e-7, and is reported).
+`/started` and `/runtime/logical_cpus_available` are skipped as before.
+
+**Rounding floors**, checked on their own terms: the value and 98b96d9's value must both satisfy |v| <= bound
+(a changed reference is caught as well as a changed run); they are not compared with each other.
+
+* `/results/final_pass/linear_residual` = ||F Psi - Q||_inf of the final solve. A backward-stable sparse LU
+  leaves |r| <= k eps S, S = ||F||_inf ||Psi||_inf + ||Q||_inf, the scale of the system. Measured with
+  `ci_probes/linear_residual_scale.patch` over every pass of the two runs: S = 5.82 .. 5.99 (Aungier, 1035
+  unknowns), 3.02 .. 3.08 (H-grid, 2991 unknowns); the test uses S = 5.8 and 3.0. r / (eps S):
+
+  | | Aungier | H-grid |
+  |---|---|---|
+  | every pass, local | <= 0.99 | <= 2.22 |
+  | final pass, local | 0.43 | 1.01 |
+  | final pass, FMA build | 0.62 | 1.10 |
+  | final pass, GCC CI | 0.47 | 1.25 |
+  | final pass, MSVC CI | 0.41 | 1.33 |
+  | final pass, AppleClang | 0.51 | 1.16 |
+
+  k = 16: 7.2 x the largest (2.22, every pass locally; 12 x the largest final pass on CI, 1.33). Bounds 2.06e-14 (Aungier) and 1.07e-14 (H-grid).
+* the H-grid family's mass-flow errors |flux / mdot - 1| (`/results/final_pass/mass_flow_error_max`,
+  `/results/mass_flow/max_station_error`): the general scheme conserves the mass flow exactly (the boundary
+  flux telescopes the psi differences), so the error is rounding: the sum of 24 positive segment fluxes,
+  (N - 1) u; the psi differences, 2 u |psi| / |dpsi| per term, ~48 u in all; the products, ~10 u: ~82 u = 41 eps.
+  Measured: 1 eps (local), 0 (FMA build), 1 eps (GCC CI), 0 (MSVC CI), 1 eps (AppleClang). Bound 128 eps =
+  2.8e-14: 3.1 x the estimate. In the Aungier family these errors (3.7e-3) are discretisation errors and are
+  compared as the other leaves.
+
+**Report lines**: the text with every number replaced by `#` equal, integers equal, and each printed decimal
+number within the bound of its own JSON leaf plus one unit of its last printed digit (two prints of values
+within the bound round at most that far apart). The scale of a printed number is read from its unit (the unit
+after it, or after the last number of a list such as `a, b m/s` or `a / b K`) with the leaf table above:
+`+1.083e-03 m/s, 9.877e-06` takes 250 for the residual and 1 for eps_K. The rounding floors are checked as
+their leaves: `||F Psi - Q||_inf` within the linear bound, `max station error` within 128 eps (H-grid). (The
+former single scale 250 for every number allowed 3.6e-9 on `||F Psi - Q||_inf`.)
 
 ### /environment/
 
@@ -155,8 +197,16 @@ version macros; `TURBOLENZA_HAVE_OPENMP`; `pardiso_available()`. They are not co
 | reference /results/beta_out_deg x (1 + 1e-6) | KILLED |
 | reference /grid/dm_chords x (1 + 1e-9) | KILLED |
 | reference report "max Mach : 0.6595" -> 0.6597 (two units of the last digit) | KILLED |
+| reference report "Kutta residual : +9.945e-04 m/s" -> +9.965e-04 | KILLED |
 | reference /results/iterations 184 -> 185 | KILLED |
 | the case's kutta_relaxation x (1 + 1e-6) (code) | KILLED (30 checks; 2.1e4 x the bound) |
+| the checker's: reference /results/final_pass/linear_residual -> 1e-11 (Aungier) | KILLED (2.06e-14 bound) |
+| the checker's: reference report "||F Psi - Q||_inf : 1.000e-09" (Aungier) | KILLED |
+| reference /results/final_pass/linear_residual -> 1e-11 (H-grid) | KILLED |
+| reference /results/mass_flow/max_station_error -> 1e-11 (H-grid) | KILLED (2.8e-14 bound) |
+| reference report "max station error : 1.000e-09" (H-grid) | KILLED |
+
+(Rerun 2026-12-02 with the floors; local MSVC 19.44 release.)
 
 ## 3. The touching H-grid (tests/turbolenza/test_hgrid_fingerprint.cpp)
 
@@ -183,10 +233,18 @@ rounding of the size the construction's conditioning predicts.
 * **L0, built and rebuilt, node by node** against `tests/turbolenza/regression/hgrid_touching_278247a/`
   (`L0_built.txt`, `L0_rebuilt.txt`, 17 digits), within **kNodeTol = 4096 eps = 9.1e-13 c** per coordinate:
   the power of two at least 8 x the largest measured deviation (433 eps): margin 9.5.
-* **L0 .. L3, every column and every row**: the sums of x and of y against the recorded sums
-  (`line_sums.txt`), within n kNodeTol + 2 (n - 1) u Σ|a| (n nodes, each within kNodeTol, plus the
-  rounding bound of both summations). A node moved by more than that moves its column's and its row's sum.
-  Storing L1 .. L3 node by node would add 3.5 MB; the sums take 87 kB.
+* **L0 .. L3, every tile of 8 x 8 nodes, x and y: four weighted projections** P = Σ w_n v_n against the
+  recorded ones (`tile_projections.txt`, 275 kB), within kNodeTol Σ|w| (1 + (n + 1) u) + 2 (n + 1) u Σ|w v|
+  (n nodes, each within kNodeTol, plus the rounding bound of both summations, u = eps / 2). The weights are a
+  fixed integer stream (splitmix64, seeded per level and grid; no std:: distributions) mapped to ±[0.5, 1.5)
+  with mixed signs, the same on every platform. A full tile's bound is ~6e-11 c, so a node moved by more than
+  ~1.2e-10 c moves every projection of its tile beyond it (|w| >= 0.5); a zero-sum pattern (+d, -d / -d, +d on a
+  2 x 2 block, invisible to row and column sums) does not cancel in projections with independent weights.
+  This replaces the line sums (one L3 node could move ~3e-10 c inside a row's bound, and zero-sum patterns
+  were invisible). Storing L1 .. L3 node by node would take 3.5 MB.
+  Measured (largest projection deviation over its bound): MSVC CI 0.091, GCC CI 0.0049, AppleClang 0.0040.
+* **The exit rebuild keeps the columns 0 .. i_te bit for bit**: an L-infinity of exactly 0 between the rebuilt and
+  the built grid over those columns, on every level (an internal check, no stored data).
 * 278247a's bit fingerprints are printed, with "yes" on the recording platform: informational, not a gate.
 * The reference files are written by the hidden test `hgrid mesh: write the touching layout's reference`
   (`[.generate]`), which refuses to write unless the node bits are 278247a's.
@@ -196,8 +254,13 @@ rounding of the size the construction's conditioning predicts.
 | mutation | result |
 |---|---|
 | one L0 node (n = 1000) of the reference moved by 1e-6 c | KILLED |
-| one L3 column sum of the reference + 1e-6 | KILLED |
-| the touching settings' kutta_cell x (1 + 1e-6) (code) | KILLED (1.1e5 x the node bound) |
+| one L3 tile projection of the reference + 1e-9 | KILLED |
+| one L3 node (i 150, j 30) moved by 3e-10 c in x (code) | KILLED (4.9 x its tile's bound, built and rebuilt) |
+| a 2 x 2 zero-sum pattern of 3e-10 c at L3 (i 150..151, j 30..31), in x (code) | KILLED (14 x) |
+| the same in y (code) | KILLED (12 x) |
+| the touching settings' kutta_cell x (1 + 1e-6) (code) | KILLED (3.6e4 x) |
+
+(Rerun 2026-12-02 with the tile projections; local MSVC 19.44 release.)
 
 ## 4. The NACA 65 fingerprints on AppleClang (tests/naca/test_naca65.cpp)
 
@@ -214,7 +277,26 @@ sample of the four sections, local against FMA build). The largest sample deviat
 other sections move by at most 1.8e-12 c. The tangency construction amplifies rounding; the geometric
 difference (5.5e-11 c) is negligible.
 
-**Bounds.** A 1e-10 and K 1e-8 relative: 9.6 x and 12 x the largest measured (1.04e-11, 8.1e-10).
+**Bounds**, per section, about 10 x the largest deviation measured, relative:
+
+| section | A measured | A bound | K measured | K bound |
+|---|---|---|---|---|
+| kovach 1.2 / 0.10 | 1.3e-12 (FMA) | 1.5e-11 (11.5 x) | 4.7e-12 (FMA) | 1e-10, the former bound (21 x) |
+| kovach 0.8 / 0.08 | 1.04e-11 (AppleClang), 1.0e-11 (FMA) | 1e-10 (9.6 x) | 8.1e-10 (both) | 1e-8 (12 x) |
+| emery 1.2 / 0.10 | 1.3e-12 (FMA) | 1.5e-11 (11.5 x) | 1.0e-11 (FMA) | 1e-10, the former bound (10 x) |
+| emery 0.8 / 0.08 | 4.2e-13 (FMA) | 5e-12 (12 x) | 4.1e-12 (FMA) | 1e-10, the former bound (24 x) |
+
+The former A bound (1e-12) is restored for no section: the FMA build exceeds it for kovach 1.2 and emery 1.2
+(1.3e-12) and leaves only 2.4 x for emery 0.8. The CI platforms' values (run 46869463123 / 46877642894, the test prints them), A / K relative:
+
+| section | GCC CI | MSVC CI | AppleClang |
+|---|---|---|---|
+| kovach 1.2 / 0.10 | 6.4e-15 / 6.0e-14 | 2.3e-13 / 2.3e-12 | 2.9e-13 / 3.0e-12 |
+| kovach 0.8 / 0.08 | 2.7e-13 / 1.5e-12 | 0 / 3.7e-16 | 1.04e-11 / 8.1e-10 |
+| emery 1.2 / 0.10 | 6.6e-15 / 1.3e-13 | 2.3e-13 / 4.9e-12 | 2.9e-13 / 6.6e-12 |
+| emery 0.8 / 0.08 | 2.7e-13 / 2.6e-12 | 0 / 1.6e-16 | 8.1e-14 / 8.0e-13 |
+
+All within the bounds; the FMA build remains the largest for every section but kovach 0.8 / 0.08.
 max_thickness and h(0.97) keep 1e-13 (they passed everywhere).
 
 **Mutations.** KOVACH_TE_RADIUS x (1 + 1e-6): KILLED (A, K, h(0.97) for both kovach sections).
@@ -237,7 +319,9 @@ Changes, in the order the brief gave them:
    holding `cli_build` runs `cli_demo` first (it also runs in its own shard);
 3. `-O1` (`CMAKE_CXX_FLAGS_DEBUG = -g -O1` in the `linux-asan` preset), `-fsanitize=address,undefined
    -fno-omit-frame-pointer` unchanged (`-fno-sanitize-recover` was not used before and is not added);
-4. `timeout-minutes`: 300 for each sanitizer shard, 180 for the other jobs.
+4. `timeout-minutes`, about 2 x the longest job measured (runs 46841056137 and 46849540922, set-up to
+   clean-up): the sanitizer shards took up to 52.1 min -> **120**; the Release jobs up to 48.0 min (Windows),
+   44.4 (Linux, with a slow apt mirror), 29.9 (macOS) -> **100** (2.1 x).
 
 The `~[slow]` test spec of the `linux-asan` preset is removed: every Catch2 test, the slow fits included, now
 runs under the sanitizers: 456 tests in the four shards (114 each), against 446 before (10 `[slow]` tests were
@@ -266,13 +350,15 @@ Decision (2026-12-02): full coverage under the sanitizers, no reduced variant; i
 * WSL could not start (the ext4.vhdx was locked by another process), so GCC 13 ran only on CI; the local GCC
   checks used msys2 GCC 16 (compile only, the CI flags).
 * The bounds rest on the platforms measured (local MSVC, MSVC CI, GCC CI, AppleClang CI, the FMA build). Another
-  compiler or math library may round more differently; the margins (8.9 to 9.6 x, 18 and 9.6 x for the fit) are
+  compiler or math library may round more differently; the margins (8.9 to 9.6 x; 3.7 x for the fit's RMS and 9.6 x for its profile) are
   the only allowance for that.
 * AppleClang's per-sample deviations of the NACA sections were not dumped; the FMA build stands in for them
   (the same A and K deviations).
-* The FMA build and the probes (`probe_fit`, `probe_hgrid`, `probe_diff`, `probe_naca`) are local experiments;
-  their sources are not committed.
+* The FMA build is a local experiment. The probes (`probe_fit`, `probe_hgrid`, `probe_diff`, `probe_naca`) and
+  the residual-scale instrumentation are in `docs/turbolenza/ci_probes/` (README.md there: how to build and run
+  them; `-DBLADEGEN_BUILD_CI_PROBES=ON`, off by default, not built in CI).
 * `designer_turbolenza_self_test` failed once on macOS (run 46829305990, attempt 1: "the H-grid live preview did
   not build exactly once", 3 changes -> 1 build but the mesh not current) and passed in run 46822778429 on the
   same designer code, and again on the rerun of the job (attempt 2, all 458 tests): a timing-dependent check of
-  the 250 ms debounce, not touched here.
+  the 250 ms debounce, not touched here. It also failed once locally (MSVC 19.44, Windows 11, a full ctest
+  under load, 2026-12-02) and passed when run again alone.

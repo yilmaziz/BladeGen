@@ -1,7 +1,13 @@
 # tests/CMakeLists.txt — one Catch2 executable per layer.
 include(Catch)
-# BLADEGEN_TEST_SPEC: a Catch2 test spec, e.g. "~[slow]" (the ASan preset skips the slow fits)
+# BLADEGEN_TEST_SPEC: a Catch2 test spec for test discovery, e.g. "~[slow]" (no preset sets one: every test runs,
+# the sanitizer preset included)
 set(BLADEGEN_TEST_SPEC "" CACHE STRING "Catch2 test spec for test discovery")
+# the probes behind docs/turbolenza/ci_tolerances_v1.0.6.md (not tests; off by default)
+option(BLADEGEN_BUILD_CI_PROBES "Build the CI-tolerance probes of docs/turbolenza/ci_probes" OFF)
+if(BLADEGEN_BUILD_CI_PROBES)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/docs/turbolenza/ci_probes ${CMAKE_BINARY_DIR}/ci_probes)
+endif()
 
 function(bladegen_add_test name)
     add_executable(${name} ${ARGN})

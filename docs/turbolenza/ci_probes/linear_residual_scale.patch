@@ -1,0 +1,38 @@
+diff --git a/src/turbolenza/LinearSolver.cpp b/src/turbolenza/LinearSolver.cpp
+index adbd2f1..b8a508c 100644
+--- a/src/turbolenza/LinearSolver.cpp
++++ b/src/turbolenza/LinearSolver.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ // Port of v1 linear_solver.py (see LinearSolver.hpp): solve, residual_norm, solve_linear_system,
+ // _checked_matrix, _checked_rhs; the factorization is Eigen SparseLU or MKL PARDISO.
+ #include "turbolenza/LinearSolver.hpp"
+@@ -187,6 +189,18 @@ double residual_norm(const SparseMatrix& matrix, const std::vector<double>& solu
+     checked_rhs(solution, matrix.cols(), "solution");
+     double m = 0.0;
+     for (double v : residual(matrix, solution, rhs)) m = std::max(m, std::abs(v));
++    if (std::getenv("TL_PROBE_RESIDUAL")) {  // CI-tolerance probe: the general solver's system scale
++        double fi = 0.0, xi = 0.0, qi = 0.0;
++        const Eigen::SparseMatrix<double, Eigen::RowMajor, int> R = matrix;
++        for (int i = 0; i < R.outerSize(); ++i) {
++            double s = 0.0;
++            for (Eigen::SparseMatrix<double, Eigen::RowMajor, int>::InnerIterator it(R, i); it; ++it) s += std::abs(it.value());
++            fi = std::max(fi, s);
++        }
++        for (double v : solution) xi = std::max(xi, std::abs(v));
++        for (double v : rhs) qi = std::max(qi, std::abs(v));
++        std::fprintf(stderr, "PROBE general r %.6e F %.6e x %.6e q %.6e n %lld\n", m, fi, xi, qi, static_cast<long long>(matrix.rows()));
++    }
+     return m;
+ }
+ 
+@@ -230,6 +244,8 @@ LinearSolveResult solve_linear_system(const AssemblyResult& assembly, LinearSolv
+     const double scale = F_inf * x_inf + q_inf;
+     double implied = 0.0;
+     for (double v : implied_residuals(assembly, out.psi)) implied = std::max(implied, std::abs(v));
++    if (std::getenv("TL_PROBE_RESIDUAL"))  // CI-tolerance probe: the Aungier solver's system scale
++        std::fprintf(stderr, "PROBE aungier r %.6e F %.6e x %.6e q %.6e n %lld\n", r_inf, F_inf, x_inf, q_inf, static_cast<long long>(F.rows()));
+     out.residual_inf = r_inf;
+     out.residual_l2 = r_l2;
+     out.relative_residual = q_l2 > 0.0 ? r_l2 / q_l2 : r_l2;

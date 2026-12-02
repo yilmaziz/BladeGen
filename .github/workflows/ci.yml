@@ -20,7 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         # The sanitizer build runs every test, split across four jobs: ctest -I s,,4 runs tests s, s + 4, s + 8, ..
-        # (each test in exactly one shard), two at a time on the runner's four cores.
+        # (each test in exactly one shard), two at a time on the runner's four cores.  timeout-minutes: about 2 x
+        # the longest job measured (runs 46841056137, 46849540922): shards 52.1 min -> 120; Release jobs 48.0 min
+        # (Windows), 44.4 (Linux), 29.9 (macOS) -> 100.
         include:
           - name: GCC Release (OCCT 7.6, apt) + Python
             preset: linux-release
@@ -28,11 +30,11 @@ jobs:
             shard: 1
             shards: 1
             jobs: 1
-            timeout: 180
-          - {name: GCC Debug -O1 + ASan/UBSan (shard 1/4), preset: linux-asan, python: OFF, shard: 1, shards: 4, jobs: 2, timeout: 300}
-          - {name: GCC Debug -O1 + ASan/UBSan (shard 2/4), preset: linux-asan, python: OFF, shard: 2, shards: 4, jobs: 2, timeout: 300}
-          - {name: GCC Debug -O1 + ASan/UBSan (shard 3/4), preset: linux-asan, python: OFF, shard: 3, shards: 4, jobs: 2, timeout: 300}
-          - {name: GCC Debug -O1 + ASan/UBSan (shard 4/4), preset: linux-asan, python: OFF, shard: 4, shards: 4, jobs: 2, timeout: 300}
+            timeout: 100
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 1/4), preset: linux-asan, python: OFF, shard: 1, shards: 4, jobs: 2, timeout: 120}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 2/4), preset: linux-asan, python: OFF, shard: 2, shards: 4, jobs: 2, timeout: 120}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 3/4), preset: linux-asan, python: OFF, shard: 3, shards: 4, jobs: 2, timeout: 120}
+          - {name: GCC Debug -O1 + ASan/UBSan (shard 4/4), preset: linux-asan, python: OFF, shard: 4, shards: 4, jobs: 2, timeout: 120}
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies (apt)
@@ -61,7 +63,7 @@ jobs:
   windows:
     name: Windows MSVC Release (OCCT 7.9, conda-forge) + Python
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 100
     defaults:
       run:
         shell: pwsh
@@ -98,7 +100,7 @@ jobs:
   macos:
     name: macOS AppleClang Release (OCCT 7.9, conda-forge) + Python
     runs-on: macos-latest
-    timeout-minutes: 180
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash -el {0}

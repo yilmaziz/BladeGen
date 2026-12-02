@@ -79,29 +79,31 @@ included, and its RMS (`kReferenceRms` = 3.1704482751013973e-4).
    A fixed profile is measured against this platform's targets: each distance (~3e-4 c) is a difference of
    point coordinates of O(1) c, so it carries ~(1 / 3e-4) eps = 3e3 eps = 7e-13 relative; 1e-11 is 15 x
    that. Measured: 2.2e-15 (FMA build).
-3. **The fresh fit's RMS** within **1e-6 relative** of (2). Derivation from the stopping rule: the fit stops
-   at a point on a descending trajectory; two stopping points of the same iteration on two platforms differ
-   in RMS by at most what the iteration still has to descend. One more stage of 40 iterations lowers the RMS
-   by 6.7e-8; 2400 more iterations lower the cost by 1.1e-6 (RMS 5.6e-7). Bound: 1e-6. Measured: <= 5.4e-8
-   (20 seeds), 4.1e-8 (MSVC CI), 2.4e-8 (GCC CI): margin 18.
+3. **The fresh fit's RMS** within **2e-7 relative** of (2), a bound from the rounding noise (decided
+   2026-12-02, replacing a 1e-6 bound from the stopping rule, which let a one-stage fit pass). Measured:
+   <= 5.4e-8 (1-ulp perturbations, 20 seeds), 4.1e-8 (MSVC CI), 2.4e-8 (GCC CI), 1.5e-8 (AppleClang),
+   1.3e-8 (FMA build): **3.7 x the worst** (5.4e-8). The one-stage fit (below) gives 4.2e-7: **2.1 x the
+   bound**. For reference, one more stage of 40 iterations lowers the RMS by 6.7e-8 and 2400 more iterations
+   by 5.6e-7, so the bound also stays above what one stage more does and below what the fit still descends.
 4. **The fresh profile** within **5e-6 c** of the reference profile (largest distance between the two
    closed contours, both ways). Derivation: one more stage of 40 iterations moves the profile by 4.7e-6 c, the
    resolution of the stopping rule. Measured: <= 5.4e-7 c (20 seeds), 5.2e-7 c (MSVC CI), 1.75e-7 c (GCC CI):
    margin 9.6. The distance's own floor (polyline sagitta at the LE, kappa ~ 75 / c, 4000 segments): 3.0e-9 c,
-   measured between identical profiles.
+   measured between identical profiles. A noise-based profile bound was not adopted: to kill the one-stage
+   fit (1.68e-6 c) with 2.5 x margin over the worst measured (5.4e-7 c) it would have to lie in 1.35e-6 ..
+   1.68e-6 c, at most 1.25 x under the mutation; the RMS check (3) kills that mutation with 2.1 x.
 
 ### Mutations (local MSVC 19.44 release, the test run alone)
 
 | mutation | effect | result |
 |---|---|---|
-| reference le.radius + 1e-6 | RMS of the reference here 1.1e-5 relative (check 2), RMS deviation 1.1e-5 (check 3) | KILLED (3 checks) |
-| reference te.radius + 1e-6 | RMS 1.7e-5 relative, profile distance 4.1e-6 c | KILLED (2 checks) |
-| reference le.beta_deg + 1e-6 | RMS of the reference 7.6e-9 relative > 1e-11 (check 2) | KILLED (2 checks) |
-| `naca65_fit_options`: 1 stage instead of 2 (production code) | RMS 4.2e-7, profile 1.7e-6 c | **SURVIVED**: within one stage's progress, by construction of the bound |
+| reference le.radius + 1e-6 | RMS of the reference here 1.1e-5 relative (check 2), RMS deviation 1.1e-5 > 2e-7 (check 3), preset rounding (check 1) | KILLED (3 checks) |
+| reference te.radius + 1e-6 | RMS of the reference 1.7e-5 (check 2), RMS deviation 1.7e-5 (check 3); profile 4.1e-6 c, under 5e-6 | KILLED (2 checks) |
+| reference le.beta_deg + 1e-6 | RMS of the reference 7.6e-9 relative > 1e-11 (check 2), preset rounding (check 1) | KILLED (2 checks) |
+| `naca65_fit_options`: 1 stage instead of 2 (production code) | RMS deviation 4.16e-7 > 2e-7 (check 3); profile 1.68e-6 c, under 5e-6 | KILLED (1 check) |
 
-A change of the fit itself by less than one stage of iterations is below what the test can see with a bound
-derived from the stopping rule. A bound derived from the measured noise instead (8 x 5.4e-8 = 4.3e-7 RMS)
-would sit at the size of that mutation; this was not adopted (see open questions).
+(Rerun with the 2e-7 bound, local MSVC 19.44 release, 2026-12-02; with the former 1e-6 bound the one-stage
+mutation survived.)
 
 ## 2. The diffusion regression (tests/turbolenza/test_diffusion.cpp)
 
@@ -251,15 +253,13 @@ coordinates` 569 s.
 Run 46829305990 (the same layout, every test, the slow fits included): Test step per shard 12.1 min (shard 1),
 20.7 min (2), 29.5 min (3), 28.4 min (4), build 11 to 18 min; 455 of the 456 tests pass, no sanitizer report.
 
-**`designer_self_test`** exceeds its 300 s `TIMEOUT` under the sanitizers: 300.1 s in shard 3 (two tests at a
+**`designer_self_test`** exceeds a 300 s `TIMEOUT` under the sanitizers: 300.1 s in shard 3 (two tests at a
 time); run alone in the same job (a temporary timed step, `timeout 3000`), it completes correctly ("113 view
-renders OK") in **300 s**. It took 110 s at -O0 on 2026-11-25 (6ebaa94, before the PS & Thickness tab's
-physical edits joined the self-test) and 12 s in Release now. Its limit is a test bound and is not changed
-here. Proposed, not applied (the brief's rule for a single test that alone exceeds the limit): a reduced
-variant for the sanitizer job only (for example `--self-test` with fewer of the 113 view renders, or without the
-PS & Thickness physical edits, which have their own Catch2 tests under the sanitizers), the full self-test
-still in the three Release jobs. The alternative, a sanitizer-only `TIMEOUT` (such as the 900 s that
-`designer_turbolenza_self_test` has), changes a bound and needs a decision.
+renders OK") in **300 s**; in run 46841056137 it passed at 297.4 s. It took 110 s at -O0 on 2026-11-25
+(6ebaa94, before the PS & Thickness tab's physical edits joined the self-test) and 12 s in Release now.
+Decision (2026-12-02): full coverage under the sanitizers, no reduced variant; its `TIMEOUT` is **900 s when
+`BLADEGEN_ENABLE_ASAN` is on** (apps/designer/CMakeLists.txt), the value `designer_turbolenza_self_test` has,
+3 x the 300 s it takes alone; **300 s otherwise** (the Release jobs, unchanged).
 
 ## 6. Not verified
 

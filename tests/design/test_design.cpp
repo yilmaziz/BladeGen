@@ -424,14 +424,17 @@ double profile_distance(const Profile::ProfileParams& pa, const Profile::Profile
 // thickness law, sigma 1e-9 .. 1e-10).  Its parameters are therefore not reproducible across platforms: a
 // relative perturbation of one ulp of the target points moves le.beta_deg by 4.7e-4 deg and t_te by 1.2e-6 (the CI
 // platforms: 4.4e-4 and 1.0e-6).  What the fit determines is the profile and its RMS; they are compared:
-//   * RMS: within 1e-6 relative of the reference parameters' RMS on this platform's targets.  One more stage of
-//     40 iterations lowers it by 6.7e-8, 2400 more by 5.6e-7: two stopping points of the same iteration differ by
-//     at most what it still has to descend, < 1e-6.  The 1-ulp perturbations: <= 5.4e-8 (20 seeds).
+//   * RMS: within 2e-7 relative of the reference parameters' RMS on this platform's targets, a bound from the
+//     rounding noise: 1-ulp perturbations of the targets give at most 5.4e-8 (20 seeds), the CI platforms 4.1e-8
+//     (MSVC), 2.4e-8 (GCC), 1.5e-8 (AppleClang): 3.7 x the worst.  A real change of the fit is above it: one
+//     stage instead of two gives 4.2e-7 (2.1 x the bound).
 //   * geometry: within 5e-6 c of the reference profile.  One more stage moves the profile by 4.7e-6 c, the
-//     resolution of the stopping rule; the 1-ulp perturbations: <= 5.4e-7 c (20 seeds).
+//     resolution of the stopping rule; the 1-ulp perturbations: <= 5.4e-7 c (20 seeds).  (A noise-based bound
+//     that would also catch the one-stage fit, 1.7e-6 c, would have to lie within 1.35e-6 .. 1.68e-6 c: no margin
+//     on either side, so the RMS check carries it.)
 // The preset's values are the reference rounded to 10 significant digits (exact, platform independent).
-// Mutations killed: +1e-6 in the reference le.radius (RMS 1.1e-5) or te.radius (RMS 1.7e-5), one stage instead of
-// two.  A 1e-6 change of le.beta_deg (RMS 7.6e-9, 3.6e-9 c) is below what the fit itself resolves.
+// Mutations killed: +1e-6 in the reference le.radius (RMS 1.1e-5) or te.radius (RMS 1.7e-5) or le.beta_deg (the
+// reference's RMS here, 7.6e-9 > 1e-11), one stage instead of two (RMS 4.2e-7).
 // docs/turbolenza/ci_tolerances_v1.0.6.md, section 1.
 TEST_CASE("Dunavant preset: a fresh fit_layer reproduces the reference fit's profile and RMS", "[design][dunavant][slow]")
 {
@@ -464,7 +467,7 @@ TEST_CASE("Dunavant preset: a fresh fit_layer reproduces the reference fit's pro
     const double rms_dev = std::abs(fresh.fit_rms - rms_ref) / rms_ref;
     const double dist = profile_distance(fresh.custom, ref);
     std::printf("Dunavant fit: RMS %.17g (reference parameters here %.17g, recorded %.17g), relative deviation "
-                "%.3e (bound 1e-6); profile distance %.3e c (bound 5e-6 c)\n",
+                "%.3e (bound 2e-7); profile distance %.3e c (bound 5e-6 c)\n",
                 fresh.fit_rms, rms_ref, kReferenceRms, rms_dev, dist);
     for (const auto& [name, v] : kReferenceFit) {
         const double d = Profile::get_param(fresh.custom, name) - v;
@@ -473,7 +476,7 @@ TEST_CASE("Dunavant preset: a fresh fit_layer reproduces the reference fit's pro
     // the reference parameters' RMS here: a fixed profile measured on this platform's targets; each distance
     // (~3e-4 c between points of O(1) c) carries ~1 c / 3e-4 c x eps = 3e3 eps relative, so 1e-11 bounds it
     CHECK(std::abs(rms_ref - kReferenceRms) <= 1e-11 * kReferenceRms);
-    CHECK(rms_dev <= 1e-6);
+    CHECK(rms_dev <= 2e-7);
     CHECK(dist <= 5e-6);
 }
 

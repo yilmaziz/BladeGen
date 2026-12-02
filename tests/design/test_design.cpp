@@ -1,14 +1,17 @@
 // Tests of design/BladeDesign: five layers on the meridional channel, conformal placement,
 // metal angle, 3-D mesh on hub and casing, JSON (v2 and the v1.0.1 format), interpolation.
 #include "design/BladeDesign.hpp"
+#include "fit/InverseFit.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
-#include <cstdio>
-#include <filesystem>
 #include <cmath>
+#include <cstdio>
+#include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -347,35 +350,131 @@ TEST_CASE("Dunavant NACA 65-(12A10)10 preset: the given values, a round TE of ra
     CHECK(direct.le_radius == sec->le_radius);
 }
 
-TEST_CASE("Dunavant preset: the hard-coded fit agrees with a fresh fit_layer (TE excepted)", "[design][dunavant][slow]")
+namespace {
+// The reference fit: fit_layer on emery_base 1.2 / 0.10 (the build that produced the preset's 10-digit values,
+// MSVC 19.44 and 19.51 release, bit for bit), every value at full precision, the fitted TE included (the preset
+// replaces it by the round TE).  docs/turbolenza/ci_tolerances_v1.0.6.md, section 1.
+const std::vector<std::pair<const char*, double>> kReferenceFit = {
+    {"le.radius", 0.013373182013745932},        {"le.stretch_ab", 1.2782369416646944},
+    {"le.asym", -0.00056910683740150729},       {"le.beta_deg", 26.890371052260342},
+    {"le.d_beta_ss_deg", 11.400092916074209},   {"le.d_beta_ps_deg", 24.173564937465827},
+    {"le.tension", 1.0},                        {"te.radius", 0.0010108080064963575},
+    {"te.stretch_ab", 4.0},                     {"te.asym", 0.00015686870134698754},
+    {"te.beta_deg", 25.0},                      {"te.d_beta_ss_deg", 6.3063211853280645},
+    {"te.d_beta_ps_deg", 0.0},                  {"te.tension", 1.0},
+    {"ss.handle_le_frac", 0.094408526650525681}, {"ss.ctrl2_mprime", 0.53009388304036098},
+    {"ss.ctrl2_theta", 0.1764420392917963},     {"ss.handle_te_frac", 0.038129563239169523},
+    {"thickness.t_max", 0.11016299393005985},   {"thickness.mprime_max", 0.40110452648429862},
+    {"thickness.t_le", 0.036617949692701442},   {"thickness.t_te", 0.00389755461299653},
+    {"thickness.shape_le", 0.67587475702590494}, {"thickness.shape_te", 1.1167096673521906},
+    {"ps.handle_le_frac", 0.02},                {"ps.handle_te_frac", 0.052941975098950544},
+};
+constexpr double kReferenceRms = 0.00031704482751013973;  // its fit_rms
+
+// The fit's RMS of a parameter set against the section: fit_naca65's targets (n_target 100: 25 edge + 75 body
+// points per side) and fit_profile's reporting distance (4 x 50 connector, 4 x 140 side samples).
+double fit_rms_of(const Profile::ProfileParams& params, const Naca::Naca65Section& sec)
+{
+    const auto ss = sec.sample_side(Profile::Side::Suction, 25, 75).xy;
+    const auto ps = sec.sample_side(Profile::Side::Pressure, 25, 75).xy;
+    std::vector<double> a, b;
+    Fit::side_distances(Profile::Profile2D(params), ss, ps, a, b, 4 * 50, 4 * 140);
+    double s2 = 0.0;
+    for (double d : a) s2 += d * d;
+    for (double d : b) s2 += d * d;
+    return std::sqrt(s2 / static_cast<double>(a.size() + b.size()));
+}
+
+// The largest distance between two closed profiles (chords), both ways: each profile's upper path (LE connector,
+// suction side, TE connector) and lower path sampled densely, measured against the other's polylines.  The
+// polyline sagitta at the LE (kappa ~ 75 / c, 4000 segments over the connector) is ~1e-9 c.
+double profile_distance(const Profile::ProfileParams& pa, const Profile::ProfileParams& pb)
+{
+    const Profile::Profile2D A(pa), B(pb);
+    auto samp = [](const Math::BSpline2& c, int n) {
+        std::vector<Vec2> v;
+        for (int i = 0; i < n; ++i) v.push_back(c.eval(static_cast<double>(i) / (n - 1)));
+        return v;
+    };
+    auto paths = [&](const Profile::Profile2D& p, std::vector<Vec2>& up, std::vector<Vec2>& lo) {
+        const auto le = samp(p.le_connector(), 400), te = samp(p.te_connector(), 400);
+        const auto s = samp(p.suction_side(), 2000), q = samp(p.pressure_side(), 2000);
+        up = le;
+        up.insert(up.end(), s.begin(), s.end());
+        up.insert(up.end(), te.begin(), te.end());
+        lo.assign(le.rbegin(), le.rend());
+        lo.insert(lo.end(), q.begin(), q.end());
+        lo.insert(lo.end(), te.rbegin(), te.rend());
+    };
+    std::vector<Vec2> ua, la, ub, lb;
+    paths(A, ua, la);
+    paths(B, ub, lb);
+    std::vector<double> d1, d2, d3, d4;
+    Fit::side_distances(B, ua, la, d1, d2, 4000, 8000);
+    Fit::side_distances(A, ub, lb, d3, d4, 4000, 8000);
+    double m = 0.0;
+    for (const auto* v : {&d1, &d2, &d3, &d4})
+        for (double d : *v) m = std::max(m, d);
+    return m;
+}
+}  // namespace
+
+// The fit stops at its iteration limit (naca65_fit_options: 2 stages x 40 Levenberg-Marquardt iterations, both
+// ending on "max iterations"), on an objective whose scaled Jacobian has condition 1.4e10 (three directions in the
+// thickness law, sigma 1e-9 .. 1e-10).  Its parameters are therefore not reproducible across platforms: a
+// relative perturbation of one ulp of the target points moves le.beta_deg by 4.7e-4 deg and t_te by 1.2e-6 (the CI
+// platforms: 4.4e-4 and 1.0e-6).  What the fit determines is the profile and its RMS; they are compared:
+//   * RMS: within 1e-6 relative of the reference parameters' RMS on this platform's targets.  One more stage of
+//     40 iterations lowers it by 6.7e-8, 2400 more by 5.6e-7: two stopping points of the same iteration differ by
+//     at most what it still has to descend, < 1e-6.  The 1-ulp perturbations: <= 5.4e-8 (20 seeds).
+//   * geometry: within 5e-6 c of the reference profile.  One more stage moves the profile by 4.7e-6 c, the
+//     resolution of the stopping rule; the 1-ulp perturbations: <= 5.4e-7 c (20 seeds).
+// The preset's values are the reference rounded to 10 significant digits (exact, platform independent).
+// Mutations killed: +1e-6 in the reference le.radius (RMS 1.1e-5) or te.radius (RMS 1.7e-5), one stage instead of
+// two.  A 1e-6 change of le.beta_deg (RMS 7.6e-9, 3.6e-9 c) is below what the fit itself resolves.
+// docs/turbolenza/ci_tolerances_v1.0.6.md, section 1.
+TEST_CASE("Dunavant preset: a fresh fit_layer reproduces the reference fit's profile and RMS", "[design][dunavant][slow]")
 {
     const auto preset = dunavant_naca65_12a10_layer();
+    Profile::ProfileParams ref = preset.custom;
+    for (const auto& [name, v] : kReferenceFit) Profile::set_param(ref, name, v);
+    REQUIRE(Profile::param_table().size() == kReferenceFit.size());
+
+    // the preset: the reference rounded to 10 significant digits, the TE replaced
+    for (const auto& [name, v] : kReferenceFit) {
+        if (std::string(name).rfind("te.", 0) == 0) continue;
+        INFO(name);
+        CHECK(std::abs(Profile::get_param(preset.custom, name) - v) <= 5e-10 * std::abs(v));
+    }
+    CHECK(std::abs(preset.fit_rms - kReferenceRms) <= 5e-6 * kReferenceRms);  // 6 significant digits
+
     Evaluator ev;
     Layer fresh;
     fresh.naca = preset.naca;
     fresh.method = Method::Naca65Custom;
     fit_layer(fresh, ev);
     REQUIRE(fresh.fitted_to);
-    {  // CI diagnostics (temporary): every fitted value of this platform's fit
-        std::filesystem::create_directories(std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag");
-        std::FILE* f = std::fopen((std::string(BLADEGEN_TEST_OUTPUT) + "/ci_diag/dunavant_fresh.txt").c_str(), "w");
-        REQUIRE(f);
-        std::fprintf(f, "fit_rms=%.17g\n", fresh.fit_rms);
-        for (const auto& info : Profile::param_table())
-            std::fprintf(f, "%s=%.17g\n", info.name.c_str(), Profile::get_param(fresh.custom, info.name));
-        std::fclose(f);
-    }
-    CHECK(fresh.fit_rms == Approx(preset.fit_rms).epsilon(1e-5));
     CHECK(fresh.custom.connector == preset.custom.connector);
     CHECK(fresh.custom.ps.mprime_ctrl == preset.custom.ps.mprime_ctrl);
-    int compared = 0;
-    for (const auto& info : Profile::param_table()) {
-        if (info.name.rfind("te.", 0) == 0) continue;
-        INFO(info.name);
-        CHECK(Profile::get_param(preset.custom, info.name) == Approx(Profile::get_param(fresh.custom, info.name)).margin(1e-6));
-        ++compared;
+
+    const auto sec = ev.naca(preset.naca);
+    const double rms_ref = fit_rms_of(ref, *sec);
+    // the same measure as the fit's (equal up to the contraction of a multiply-add, e.g. AppleClang on arm64)
+    CHECK(std::abs(fit_rms_of(fresh.custom, *sec) - fresh.fit_rms) <= 64 * std::numeric_limits<double>::epsilon() * fresh.fit_rms);
+    const double rms_dev = std::abs(fresh.fit_rms - rms_ref) / rms_ref;
+    const double dist = profile_distance(fresh.custom, ref);
+    std::printf("Dunavant fit: RMS %.17g (reference parameters here %.17g, recorded %.17g), relative deviation "
+                "%.3e (bound 1e-6); profile distance %.3e c (bound 5e-6 c)\n",
+                fresh.fit_rms, rms_ref, kReferenceRms, rms_dev, dist);
+    for (const auto& [name, v] : kReferenceFit) {
+        const double d = Profile::get_param(fresh.custom, name) - v;
+        if (d != 0.0) std::printf("  %-22s %.17g (reference %.17g, %+.3e)\n", name, v + d, v, d);
     }
-    CHECK(compared == 19);
+    // the reference parameters' RMS here: a fixed profile measured on this platform's targets; each distance
+    // (~3e-4 c between points of O(1) c) carries ~1 c / 3e-4 c x eps = 3e3 eps relative, so 1e-11 bounds it
+    CHECK(std::abs(rms_ref - kReferenceRms) <= 1e-11 * kReferenceRms);
+    CHECK(rms_dev <= 1e-6);
+    CHECK(dist <= 5e-6);
 }
 
 TEST_CASE("Rotor 67 layers: exact at the 14 fitted sections, blended between, invalid span rejected", "[design][rotor67]")

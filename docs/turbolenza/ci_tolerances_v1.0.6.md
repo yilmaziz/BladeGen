@@ -1,6 +1,6 @@
-# CI tolerances (v1.0.6): three regression tests that were exact on one platform
+# CI tolerances (v1.0.6): four regression tests that were exact on one platform
 
-v1.0.5 added three regression tests that compared results bit for bit, or to a margin far below the
+v1.0.5 added four regression tests that compared results bit for bit, or to a margin far below the
 algorithm's own resolution, against values recorded with MSVC on the author's Windows 11 machine:
 
 | test | what it compared | first CI failure (run 46678942017) |
@@ -8,9 +8,10 @@ algorithm's own resolution, against values recorded with MSVC on the author's Wi
 | `Dunavant preset: the hard-coded fit agrees with a fresh fit_layer (TE excepted)` | 19 fitted parameters, margin 1e-6 | GCC 13 and MSVC 19.44 CI: t_te, shape_te, le.beta_deg, le.d_beta_ps_deg, le.stretch_ab |
 | `diffusion: the run report and run_summary.json of 98b96d9 are unchanged` | every run_summary.json leaf as a string, every report line | 58 leaves; the report line `‖F Psi − Q‖_inf : 5.551e-16` |
 | `hgrid mesh: the touching layout is the grid of 278247a, bit for bit` | an FNV-1a hash of the node bits | every level |
+| `kovach_sandercock and emery_base: unchanged by the herrig variant (fingerprints)` | weighted sums of the samples, 1e-12 / 1e-10 | AppleClang only, when macOS first ran the tests (run 46822778429) |
 
-All three pass with every compiler on the recording machine (MSVC 19.44 and 19.51, the same bits), and fail
-with the same compiler (MSVC 19.44.35207) on the CI runner. This page shows that the differences are
+All four pass with every compiler on the recording machine (MSVC 19.44 and 19.51, the same bits), and fail
+with the same compiler (MSVC 19.44.35207) on the CI runner (the first three) or with AppleClang (the fourth). This page shows that the differences are
 floating-point rounding, not an algorithm defect, and derives the bound each test now uses.
 
 **Notation.** eps = 2^-52 = 2.22e-16 (`std::numeric_limits<double>::epsilon()`), u = eps / 2 (unit roundoff),
@@ -50,6 +51,9 @@ each), 20 seeds:
 | largest scaled change dz = dx / (hi - lo) | 4.2e-5 (t_te) | 5.6e-5 (t_te) | 3.5e-5 (t_te) | — |
 | RMS, relative to the reference (20 seeds for the perturbations) | 5.4e-8 | 2.4e-8 | 4.1e-8 | 1.3e-8 |
 | largest profile distance [c] (20 seeds) | 5.4e-7 | 1.75e-7 | 5.2e-7 | 4.9e-8 |
+
+AppleClang (macOS arm64, run 46822778429, the new test): RMS 1.5e-8, profile distance 2.8e-7 c, the
+reference's RMS there 1.5e-13 relative.
 
 The CI deviations are of the size a one-ulp perturbation of the
 inputs produces. The RMS (the fit's objective) and the profile agree to 4e-8 and 5e-7 c: the fit determines
@@ -116,6 +120,7 @@ Pa: 1e5, K: 300, deg: 90, kg/(m s): 20, Reynolds: 1e6, otherwise 1):
 | FMA build | 2259 | /kutta_te/beta1_deg |
 | MSVC CI | 5575 | /kutta_te/beta0_deg |
 | GCC CI | 7363 | /kutta_te/beta0_deg (8.948752067683959 vs 8.948752067536807) |
+| AppleClang (run 46822778429, new test) | 6950 (0.106 of the bound) | /kutta_te/beta0_deg |
 
 The most sensitive leaves are the TE flow angles of the Kutta form, angles of two nearly equal wall-speed
 vectors; all physical results (Mach numbers, pressures, angles) differ by < 1e-12 relative. The relative
@@ -165,6 +170,7 @@ is a well-conditioned function of the inputs (`probe_hgrid`):
 | FMA build | 169 eps (3.8e-14 c) | |
 | GCC CI | 25 eps (5.6e-15 c), 82 % of the nodes differ | |
 | MSVC CI | 433 eps (9.6e-14 c), 85 % of the nodes differ | |
+| AppleClang (run 46822778429, new test) | 21 eps (L0); every line sum within 0.005 of its bound | |
 
 (coordinates in chords, |x|, |y| <= 1.9.) A bit hash cannot hold across platforms; the node deviations are
 rounding of the size the construction's conditioning predicts.
@@ -191,7 +197,62 @@ rounding of the size the construction's conditioning predicts.
 | one L3 column sum of the reference + 1e-6 | KILLED |
 | the touching settings' kutta_cell x (1 + 1e-6) (code) | KILLED (1.1e5 x the node bound) |
 
-## 4. Not verified
+## 4. The NACA 65 fingerprints on AppleClang (tests/naca/test_naca65.cpp)
+
+`kovach_sandercock and emery_base: unchanged by the herrig variant (fingerprints)` failed on macOS only
+(run 46822778429, AppleClang, arm64): for kovach_sandercock 0.8 / 0.08, A = Σ x_i (i + 1) + y_i (i + 7) of
+`sample_loop(40, 160)` differed by 1.04e-11 relative (bound 1e-12) and K = Σ κ_i (i mod 13 + 1) by 8.1e-10
+(bound 1e-10). macOS had never run the tests before (its build stopped at the first compiler error).
+
+**Root cause.** Clang contracts `a * b + c` into fused multiply-adds by default on arm64
+(`-ffp-contract=on`); BladeGen's own sources do not set `-ffp-contract=off` (the ENIGMAgrid port does). The FMA
+build reproduces the failure with the same magnitudes: A 1.0e-11 and K 8.1e-10 relative (`probe_naca`, every
+sample of the four sections, local against FMA build). The largest sample deviation is at the Kovach TE, x =
+0.995 (the taper's tangency to the TE circle): 5.5e-11 c (2.5e5 eps), curvature 1.3e-8 relative; the three
+other sections move by at most 1.8e-12 c. The tangency construction amplifies rounding; the geometric
+difference (5.5e-11 c) is negligible.
+
+**Bounds.** A 1e-10 and K 1e-8 relative: 9.6 x and 12 x the largest measured (1.04e-11, 8.1e-10).
+max_thickness and h(0.97) keep 1e-13 (they passed everywhere).
+
+**Mutations.** KOVACH_TE_RADIUS x (1 + 1e-6): KILLED (A, K, h(0.97) for both kovach sections).
+KOVACH_BLEND x (1 + 1e-6): SURVIVED, with the old bounds as well (1e-12, 1e-10): the fingerprint does not
+resolve a 5e-9 change of the blend width, before or after.
+
+## 5. The sanitizer job
+
+Run 46678942017 (v1.0.5 head + the warning fixes): the single Debug + ASan/UBSan job, `-O0`, `ctest` serial,
+`~[slow]` excluded (446 tests), was cancelled at GitHub's 6 h limit after 214 tests. The slowest tests at -O0
+were the physical-thickness solves (3815 s, 2074 s, 1217 s, ...; 3.2 s in Release): Eigen without inlining.
+`designer_self_test` timed out at its 300 s limit.
+
+Changes, in the order the brief gave them:
+
+1. `ctest -j 2` on the 4-core runner;
+2. four shards: `ctest -I s,,4` runs tests s, s + 4, s + 8, ... (every test in exactly one shard; ctest's own
+   numbering). `cli_build` read `cli_demo`'s output through an order-only `DEPENDS`; a shard holding only
+   `cli_build` failed, so the two are now a ctest fixture (`FIXTURES_SETUP` / `FIXTURES_REQUIRED`): a shard
+   holding `cli_build` runs `cli_demo` first (it also runs in its own shard);
+3. `-O1` (`CMAKE_CXX_FLAGS_DEBUG = -g -O1` in the `linux-asan` preset), `-fsanitize=address,undefined
+   -fno-omit-frame-pointer` unchanged (`-fno-sanitize-recover` was not used before and is not added);
+4. `timeout-minutes`: 300 for each sanitizer shard, 180 for the other jobs.
+
+The `~[slow]` test spec of the `linux-asan` preset is removed: every Catch2 test, the slow fits included, now
+runs under the sanitizers: 456 tests in the four shards (114 each), against 446 before (10 `[slow]` tests were
+excluded); the 2 Python tests (`python_bindings`, `python_notebooks`) are not built in the sanitizer job
+(`BLADEGEN_BUILD_PYTHON=OFF`, as before) and run in the Release jobs.
+
+Run 46815694690 (four shards, -O1, -j 2), Test step per shard: 12.5 min (shard 1), 37.6 min (2), 31.0 min (3),
+16.8 min (4), plus 13 to 17 min of build each; no `runtime error:` or `AddressSanitizer` report in any shard.
+The slowest single tests: `run file: an ENIGMAgrid H-grid run saved, loaded, and run again` 891 s,
+`general solver: exit_mesh, on_pass and cancel` 759 s, `inverse fit of the published NACA 65-(12)10
+coordinates` 569 s.
+
+`designer_self_test` still exceeds its 300 s `TIMEOUT` under the sanitizers (it took 110 s at -O0 on
+2026-11-25, 6ebaa94; 12 s in Release now). Its limit is a test bound and is not changed here; see the
+report's open questions.
+
+## 6. Not verified
 
 * WSL could not start (the ext4.vhdx was locked by another process), so GCC 13 was run only on CI; the local
   GCC checks used msys2 GCC 16.

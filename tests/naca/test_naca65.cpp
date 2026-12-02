@@ -460,8 +460,12 @@ TEST_CASE("herrig_round_te: refused outside the published construction", "[naca]
 TEST_CASE("kovach_sandercock and emery_base: unchanged by the herrig variant (fingerprints)", "[naca][herrig]")
 {
     // sample_loop(40, 160) of the sections before the herrig variant was added (BladeGen 3cc7315, MSVC):
-    // A = sum x_i (i + 1) + y_i (i + 7), K = sum kappa_i (i mod 13 + 1).  Identical to 17 digits there; a
-    // relative 1e-12 here, for other compilers' libm.
+    // A = sum x_i (i + 1) + y_i (i + 7), K = sum kappa_i (i mod 13 + 1).  Identical to 17 digits there.  Bounds:
+    // A 1e-10, K 1e-8 relative.  The Kovach TE (the taper's tangency to the TE circle) amplifies rounding: an
+    // MSVC /arch:AVX2 /fp:contract build (every a * b + c rounded once) moves its samples by up to 5.5e-11 c
+    // (2.5e5 eps, x = 0.995) and its curvature by 1.3e-8 relative, giving A 1.0e-11 and K 8.1e-10 relative for
+    // kovach 0.8 / 0.08; AppleClang on arm64 (multiply-adds contracted by default) gives the same, 1.04e-11 and
+    // 8.1e-10.  1e-10 and 1e-8: 9.6 x and 12 x the largest (docs/turbolenza/ci_tolerances_v1.0.6.md, section 4).
     struct F { Variant v; double cl0, t, A, K, tmax, h97; };
     const F f[] = {{Variant::KovachSandercock, 1.2, 0.10, 50770.470819762901, 128470.73161663044, 0.09996105019372159, 0.0099123644585679058},
                    {Variant::KovachSandercock, 0.8, 0.08, 49539.716949777881, 158775.19192904056, 0.079968840154977266, 0.0094303393215607947},
@@ -481,8 +485,8 @@ TEST_CASE("kovach_sandercock and emery_base: unchanged by the herrig variant (fi
             A += c.xy[i].x() * double(i + 1) + c.xy[i].y() * double(i + 7);
             K += c.kappa[i] * double(i % 13 + 1);
         }
-        CHECK(A == Approx(e.A).epsilon(1e-12));
-        CHECK(K == Approx(e.K).epsilon(1e-10));
+        CHECK(A == Approx(e.A).epsilon(1e-10));
+        CHECK(K == Approx(e.K).epsilon(1e-8));
         CHECK(s.metadata().max_thickness == Approx(e.tmax).epsilon(1e-13));
         CHECK(s.half_thickness(0.97) == Approx(e.h97).epsilon(1e-13));
         CHECK(s.metadata().te_point_x == 1.0);

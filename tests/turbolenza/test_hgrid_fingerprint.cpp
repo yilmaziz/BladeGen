@@ -7,12 +7,19 @@
 //   * L0 (built and rebuilt) node by node against the recorded coordinates (tests/turbolenza/regression/
 //     hgrid_touching_278247a/, written by the hidden test "[.generate]" below on the recording platform, whose node
 //     bits are 278247a's), within kNodeTol;
-//   * L0 .. L3, every column and every row: the sums of x and y against the recorded sums, within
-//     n kNodeTol + 2 (n - 1) u sum|.| (the nodes' bound plus the rounding of both summations, u = eps / 2): any
-//     node moved by more than that changes its column's and its row's sum.
+//   * L0 .. L3: every tile of 8 x 8 nodes, x and y, four weighted projections P = sum w_n v_n against the recorded
+//     ones (tile_projections.txt), within kNodeTol sum|w| (1 + (n + 1) u) + 2 (n + 1) u sum|w v| (the nodes' bound
+//     plus the rounding of both summations, u = eps / 2).  The weights are a fixed integer stream (splitmix64),
+//     mapped to +-[0.5, 1.5) with mixed signs, the same on every platform.  A node moved by more than ~1.2e-10 c
+//     changes every projection of its tile beyond the bound (|w| >= 0.5, a full tile's bound ~6e-11 c); a zero-sum
+//     pattern (+d, -d / -d, +d on a 2 x 2 block, which leaves row and column sums unchanged) does not cancel in a
+//     projection with independent weights;
+//   * the exit rebuild keeps the columns 0 .. i_te of the passage bit for bit (an L-infinity of 0 against the built
+//     grid, on every level).
 // Rejected wrong implementations: any change of a touching-layout node, count, segment or tag (e.g. the Inside
 // rounding of the level counts applied to it: L3 would change), checked in docs/turbolenza/hgrid_inside_mutations.log;
-// a 1e-6 c move of one node (docs/turbolenza/ci_tolerances_v1.0.6.md, section 3).
+// a 1e-6 c move of one L0 node, a 3e-10 c move of one L3 node, a 2 x 2 zero-sum pattern of 3e-10 c at L3
+// (docs/turbolenza/ci_tolerances_v1.0.6.md, section 3).
 #include "CascadeFixture.hpp"
 
 #include "turbolenza/BladeGenSource.hpp"
@@ -128,41 +135,58 @@ std::pair<HGridPassage, HGridPassage> touching(int level)
     return {std::move(p), std::move(q)};
 }
 
-// x and y summed over every column (i fixed, j = 0 .. nj-1) and every row (j fixed, i = 0 .. ni-1), in that order
-struct LineSums
+// splitmix64 (Steele, Lea and Flood 2014): an integer stream, the same on every platform (no std:: distributions)
+std::uint64_t splitmix(std::uint64_t& state)
 {
-    std::vector<double> sum, abs;  ///< column x, column y (2 ni), then row x, row y (2 nj); abs: the sums of |.|
-    std::vector<int> n;            ///< the number of nodes of each sum
+    state += 0x9e3779b97f4a7c15ull;
+    std::uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+// a weight in +-[0.5, 1.5): the top 53 bits give the magnitude (exact in a double), bit 10 the sign
+double weight(std::uint64_t& state)
+{
+    const std::uint64_t z = splitmix(state);
+    const double u = static_cast<double>(z >> 11) * 0x1p-53;
+    return ((z >> 10) & 1u ? -1.0 : 1.0) * (0.5 + u);
+}
+
+constexpr int kTile = 8;
+constexpr int kProjections = 4;
+
+// per tile (tj, ti row-major), per coordinate (x, y), kProjections weighted sums over the tile's nodes (j, i)
+struct Projections
+{
+    std::vector<double> value, wabs, wvabs;  ///< P, sum |w|, sum |w v|
+    std::vector<int> n;                      ///< the nodes of each projection
 };
 
-LineSums line_sums(const MeshBlock& B)
+Projections projections(const MeshBlock& B, int level, int rebuilt)
 {
-    LineSums L;
-    for (int c = 0; c < 2; ++c)
-        for (int i = 0; i < B.ni; ++i) {
-            double s = 0.0, a = 0.0;
-            for (int j = 0; j < B.nj; ++j) {
-                const double v = (c == 0 ? B.x : B.y)[B.at(i, j)];
-                s += v;
-                a += std::abs(v);
-            }
-            L.sum.push_back(s);
-            L.abs.push_back(a);
-            L.n.push_back(B.nj);
-        }
-    for (int c = 0; c < 2; ++c)
-        for (int j = 0; j < B.nj; ++j) {
-            double s = 0.0, a = 0.0;
-            for (int i = 0; i < B.ni; ++i) {
-                const double v = (c == 0 ? B.x : B.y)[B.at(i, j)];
-                s += v;
-                a += std::abs(v);
-            }
-            L.sum.push_back(s);
-            L.abs.push_back(a);
-            L.n.push_back(B.ni);
-        }
-    return L;
+    Projections P;
+    std::uint64_t state = 0x5eed0278247aull + 1000003ull * static_cast<std::uint64_t>(2 * level + rebuilt);
+    for (int tj = 0; tj < B.nj; tj += kTile)
+        for (int ti = 0; ti < B.ni; ti += kTile)
+            for (int c = 0; c < 2; ++c)
+                for (int m = 0; m < kProjections; ++m) {
+                    double sum = 0.0, wa = 0.0, wva = 0.0;
+                    int n = 0;
+                    for (int j = tj; j < std::min(tj + kTile, B.nj); ++j)
+                        for (int i = ti; i < std::min(ti + kTile, B.ni); ++i) {
+                            const double w = weight(state), v = (c == 0 ? B.x : B.y)[B.at(i, j)];
+                            sum += w * v;
+                            wa += std::abs(w);
+                            wva += std::abs(w * v);
+                            ++n;
+                        }
+                    P.value.push_back(sum);
+                    P.wabs.push_back(wa);
+                    P.wvabs.push_back(wva);
+                    P.n.push_back(n);
+                }
+    return P;
 }
 
 const std::filesystem::path kRefDir =
@@ -186,8 +210,8 @@ TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a", "[turbolenza
         {182, 35, 0xfe92bad244c37441ull, 0xf5a05dbe942287feull, 0xf262cb944b4161d5ull, 0xf262cb944b4161d5ull},
         {257, 49, 0xcfcca1c65b302d72ull, 0x47415337050e4421ull, 0xad81a52720bac74full, 0xad81a52720bac74full},
         {363, 69, 0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull, 0xc94c6145dfffa671ull, 0xc94c6145dfffa671ull}};
-    std::ifstream sums_in(kRefDir / "line_sums.txt");
-    REQUIRE(sums_in.good());
+    std::ifstream proj_in(kRefDir / "tile_projections.txt");
+    REQUIRE(proj_in.good());
     double worst_node = 0.0, worst_sum = 0.0;  // the largest deviation over its bound
     for (int level = 0; level < 4; ++level) {
         const auto [p, q] = touching(level);
@@ -222,30 +246,40 @@ TEST_CASE("hgrid mesh: the touching layout is the grid of 278247a", "[turbolenza
                 worst_node = std::max(worst_node, dmax / kNodeTol);
                 CHECK(dmax <= kNodeTol);
             }
-            // every column and row sum
+            // every tile's weighted projections
             std::string tag;
             int lv = -1, count = 0;
-            sums_in >> tag >> lv >> count;
+            proj_in >> tag >> lv >> count;
             REQUIRE(tag == kind_of(rb));
             REQUIRE(lv == level);
-            const LineSums L = line_sums(B);
-            REQUIRE(count == static_cast<int>(L.sum.size()));
+            const Projections P = projections(B, level, rb);
+            REQUIRE(count == static_cast<int>(P.value.size()));
             double rmax = 0.0;
             int at = -1;
-            for (std::size_t k = 0; k < L.sum.size(); ++k) {
+            for (std::size_t k = 0; k < P.value.size(); ++k) {
                 double recorded = 0.0;
-                REQUIRE(static_cast<bool>(sums_in >> recorded));
-                const double bound = L.n[k] * kNodeTol + 2.0 * (L.n[k] - 1) * (kEps / 2) * L.abs[k];
-                const double r = std::abs(L.sum[k] - recorded) / bound;
+                REQUIRE(static_cast<bool>(proj_in >> recorded));
+                const double u = kEps / 2, n1 = static_cast<double>(P.n[k] + 1);
+                const double bound = kNodeTol * P.wabs[k] * (1.0 + n1 * u) + 2.0 * n1 * u * P.wvabs[k];
+                const double r = std::abs(P.value[k] - recorded) / bound;
                 if (r > rmax) { rmax = r; at = static_cast<int>(k); }
             }
-            std::printf("    L%d %s: largest line-sum deviation %.3e of its bound (sum %d)\n", level, kind_of(rb).c_str(),
-                        rmax, at);
+            std::printf("    L%d %s: largest tile-projection deviation %.3e of its bound (projection %d of %zu)\n", level,
+                        kind_of(rb).c_str(), rmax, at, P.value.size());
             worst_sum = std::max(worst_sum, rmax);
             CHECK(rmax <= 1.0);
         }
+        // the exit rebuild keeps the columns 0 .. i_te bit for bit
+        const MeshBlock &Bp = p.mesh.blocks[0], &Bq = q.mesh.blocks[0];
+        double kept = 0.0;
+        for (int j = 0; j < Bp.nj; ++j)
+            for (int i = 0; i <= p.i_te; ++i)
+                kept = std::max({kept, std::abs(Bq.x[Bq.at(i, j)] - Bp.x[Bp.at(i, j)]),
+                                 std::abs(Bq.y[Bq.at(i, j)] - Bp.y[Bp.at(i, j)])});
+        INFO("level " << level << ", i_te " << p.i_te);
+        CHECK(kept == 0.0);
     }
-    std::printf("  touching: largest node deviation %.3e, largest line-sum deviation %.3e of the bounds\n", worst_node,
+    std::printf("  touching: largest node deviation %.3e, largest tile-projection deviation %.3e of the bounds\n", worst_node,
                 worst_sum);
 }
 
@@ -259,7 +293,7 @@ TEST_CASE("hgrid mesh: write the touching layout's reference", "[.generate]")
                                       {0xfe92bad244c37441ull, 0xf5a05dbe942287feull},
                                       {0xcfcca1c65b302d72ull, 0x47415337050e4421ull},
                                       {0x3c68cf47ad34d2efull, 0xb15b3dc137532a36ull}};
-    std::FILE* sums = std::fopen((out / "line_sums.txt").string().c_str(), "w");
+    std::FILE* sums = std::fopen((out / "tile_projections.txt").string().c_str(), "w");
     REQUIRE(sums);
     for (int level = 0; level < 4; ++level) {
         const auto [p, q] = touching(level);
@@ -276,9 +310,9 @@ TEST_CASE("hgrid mesh: write the touching layout's reference", "[.generate]")
                 for (std::size_t n = 0; n < B.x.size(); ++n) std::fprintf(f, "%.17g %.17g\n", B.x[n], B.y[n]);
                 std::fclose(f);
             }
-            const LineSums L = line_sums(B);
-            std::fprintf(sums, "%s %d %zu\n", kind_of(rb).c_str(), level, L.sum.size());
-            for (double v : L.sum) std::fprintf(sums, "%.17g\n", v);
+            const Projections P = projections(B, level, rb);
+            std::fprintf(sums, "%s %d %zu\n", kind_of(rb).c_str(), level, P.value.size());
+            for (double v : P.value) std::fprintf(sums, "%.17g\n", v);
         }
     }
     std::fclose(sums);
